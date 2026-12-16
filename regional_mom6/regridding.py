@@ -23,10 +23,10 @@ Steps:
 
 import xesmf as xe
 import xarray as xr
-from collections.abc import Iterable
 from pathlib import Path
 import dask.array as da
 import numpy as np
+from numpy.typing import ArrayLike
 import netCDF4
 import logging
 from os.path import isfile
@@ -107,7 +107,7 @@ def create_regridder(
     outfile: Path = None,
     method: str = "bilinear",
     locstream_out: bool = True,
-    periodic: bool = False,
+    periodic: bool | None = None,
     reuse_weights: bool = False,
     ignore_degenerate: bool = False,
 ) -> xe.Regridder:
@@ -129,7 +129,10 @@ def create_regridder(
     locstream_out : bool, optional
         Whether to output the locstream; default: ``True``
     periodic : bool, optional
-        Whether the grid is periodic; default: ``False``
+        Whether the source grid is periodic in longitude, so that target points between
+        its last and first longitude are interpolated across. Default ``None``: periodic
+        if the source's ``lon`` covers all longitudes (see :func:`is_global_longitude`),
+        so a global source such as GLORYS leaves no gap at the dateline.
     reuse_weights : bool, optional
         If ``True`` and ``outfile`` exists on disk, load weights instead of
         recomputing them. Default ``False`` — always recompute so that stale
@@ -152,6 +155,10 @@ def create_regridder(
         The regridding object
     """
     regridding_logger.debug("Creating Regridder")
+    if periodic is None:
+        periodic = "lon" in forcing_variables.coords and is_global_longitude(
+            forcing_variables["lon"]
+        )
 
     if reuse_weights and bool(outfile) and isfile(outfile):
         regridding_logger.warning(
@@ -172,42 +179,26 @@ def create_regridder(
     return regridder
 
 
-def wrap_global_longitude(ds: xr.Dataset, lon_names: Iterable[str]) -> xr.Dataset:
+def is_global_longitude(lon: ArrayLike) -> bool:
     """
-    Append the first longitude column at +360 degrees for each global 1-D longitude.
+    Whether a 1-D longitude coordinate covers all longitudes, e.g. -180 to 179.92.
 
-    The regridders are not periodic, so for a source covering all longitudes (e.g.
-    -180 to 179.92) target points between its last and first longitude would get no
-    value. With the first column repeated at +360 they lie inside the source grid.
-    A longitude counts as global if it is 1-D, increasing, and its span plus one grid
-    step is 360 degrees (within half a step). Others are left alone.
+    True if ``lon`` is 1-D and increasing, and its span plus one grid step is 360 degrees
+    (within half a step): one more step after the last longitude reaches the first again.
+    False otherwise, e.g. for a regional subset, for a longitude that already repeats its
+    first value at +360, or for 2-D longitudes.
 
     Arguments:
-        ds (xr.Dataset): The source dataset.
-        lon_names (Iterable[str]): Names of the longitude dimensions to check.
+        lon (ArrayLike): The longitude coordinate (degrees).
 
     Returns:
-        xr.Dataset: ``ds``, with the extra column on each global longitude.
+        bool: Whether a regridder should treat the source as periodic in longitude.
     """
-    for name in dict.fromkeys(lon_names):  # unique, in order
-        if name not in ds.dims or name not in ds.coords or ds[name].ndim != 1:
-            continue
-        lon = ds[name].values
-        if lon.size < 2 or not np.all(np.diff(lon) > 0):
-            continue
-        step = float(np.median(np.diff(lon)))
-        if abs(float(lon[-1] - lon[0]) + step - 360.0) > 0.5 * step:
-            continue
-        first = ds.isel({name: [0]})
-        first = first.assign_coords({name: first[name] + 360.0})
-        ds = xr.concat(
-            [ds, first],
-            dim=name,
-            data_vars="minimal",
-            coords="minimal",
-            compat="override",
-        )
-    return ds
+    lon = np.asarray(lon, dtype=float)
+    if lon.ndim != 1 or lon.size < 2 or not np.all(np.diff(lon) > 0):
+        return False
+    step = float(np.median(np.diff(lon)))
+    return abs(float(lon[-1] - lon[0]) + step - 360.0) <= 0.5 * step
 
 
 def fill_missing_data(ds: xr.Dataset, dim: str = "all"):

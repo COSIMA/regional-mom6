@@ -201,18 +201,19 @@ def test_mask_dataset_no_dilation():
     assert ds["temp"].values[0, 4] == 50.0
 
 
-def test_wrap_global_longitude():
-    lon = np.arange(-180.0, 180.0, 10.0)  # global: -180 ... 170
-    ds = xr.Dataset(
-        {"t": (("lat", "lon"), np.tile(lon, (2, 1)))},
-        coords={"lat": [0.0, 1.0], "lon": lon},
-    )
-    wrapped = rgd.wrap_global_longitude(ds, ["lon"])
-    assert wrapped.lon.values[-1] == 180.0
-    assert (wrapped.t.isel(lon=-1).values == -180.0).all()  # data of the first column
-
-    regional = ds.isel(lon=slice(0, 10))  # not global: unchanged
-    assert rgd.wrap_global_longitude(regional, ["lon"]).sizes["lon"] == 10
+@pytest.mark.parametrize(
+    "lon, expected",
+    [
+        (np.arange(-180.0, 180.0, 1 / 12), True),  # GLORYS12
+        (np.arange(0.0, 360.0, 0.25), True),  # ERA5
+        (np.arange(150.0, 210.0, 0.25), False),  # regional
+        (np.arange(-180.0, 180.1, 10.0), False),  # first value repeated at +360
+        (np.arange(170.0, -180.0, -10.0), False),  # decreasing
+        (np.zeros((2, 2)), False),  # 2-D
+    ],
+)
+def test_is_global_longitude(lon, expected):
+    assert rgd.is_global_longitude(lon) == expected
 
 
 def test_regrid_velocity_tracers_across_dateline(tmp_path):
