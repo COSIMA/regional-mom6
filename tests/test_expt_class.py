@@ -217,6 +217,54 @@ def test_ocean_forcing(
     dask.config.set(scheduler=None)
 
 
+def test_initial_condition_from_dataset_matches_file(
+    tmp_path, generate_silly_ic_dataset
+):
+    """setup_initial_condition gives the same result for a Dataset as for its file."""
+    dask.config.set(scheduler="single-threaded")
+    kwargs = dict(
+        longitude_extent=[-5, 3],
+        latitude_extent=[0, 10],
+        date_range=["2003-01-01 00:00:00", "2003-01-01 00:00:00"],
+        resolution=0.5,
+        number_vertical_layers=5,
+        layer_thickness_ratio=1,
+        depth=1000,
+        fre_tools_dir="toolpath",
+        hgrid_type="even_spacing",
+    )
+    ic = generate_silly_ic_dataset(
+        [-5, 3],
+        [0, 10],
+        0.5,
+        5,
+        1000,
+        get_temperature_dataarrays([-5, 3], [0, 10], 0.5, 5, 1000)[0],
+    )
+    ic.to_netcdf(tmp_path / "ic_unprocessed.nc")
+    varnames = {
+        "xh": "silly_lon",
+        "yh": "silly_lat",
+        "time": "time",
+        "eta": "eta",
+        "zl": "silly_depth",
+        "u": "u",
+        "v": "v",
+        "tracers": {"temp": "temp", "salt": "salt"},
+    }
+    results = []
+    for name, source in [("file", tmp_path / "ic_unprocessed.nc"), ("dataset", ic)]:
+        expt = experiment(
+            mom_run_dir=tmp_path / f"rundir_{name}",
+            mom_input_dir=tmp_path / f"inputdir_{name}",
+            **kwargs,
+        )
+        expt.setup_initial_condition(source, varnames, arakawa_grid="A")
+        results.append(xr.open_dataset(expt.mom_input_dir / "init_tracers.nc").load())
+    xr.testing.assert_allclose(results[0], results[1])
+    dask.config.set(scheduler=None)
+
+
 def test_bgc_tracers_carried_through_initial_condition(
     tmp_path, generate_silly_ic_dataset
 ):

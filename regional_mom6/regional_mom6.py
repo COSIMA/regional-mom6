@@ -914,7 +914,7 @@ class experiment:
 
     def setup_initial_condition(
         self,
-        raw_ic_path,
+        raw_ic_path: str | Path | xr.Dataset,
         varnames,
         arakawa_grid="A",
         vcoord_type="height",
@@ -925,7 +925,8 @@ class experiment:
         model grid, fixes up metadata, and saves back to the input directory.
 
         Arguments:
-            raw_ic_path (Union[str, Path]): Path to raw initial condition file to read in.
+            raw_ic_path (Union[str, Path, xarray.Dataset]): Path to raw initial condition file
+                to read in, or the raw initial condition as an ``xarray.Dataset``.
             varnames (Dict[str, str]): Mapping from MOM6 variable/coordinate names to the names
                 in the input dataset. For example, ``{'xq': 'lonq', 'yh': 'lath', 'salt': 'so', ...}``.
             arakawa_grid (Optional[str]): Arakawa grid staggering type of the initial condition.
@@ -941,11 +942,15 @@ class experiment:
             var_mapping=varnames, arakawa_grid=arakawa_grid
         )
 
-        if not Path(raw_ic_path).exists():
-            raise FileNotFoundError(
-                f"Initial condition file not found at {raw_ic_path}. Please ensure that the files are named in the format `ic_unprocessed.nc`."
-            )
-        ic_raw = xr.open_dataset(raw_ic_path)
+        if isinstance(raw_ic_path, xr.Dataset):
+            # Shallow copy: variables are replaced below, the caller's are not changed
+            ic_raw = raw_ic_path.copy(deep=False)
+        else:
+            if not Path(raw_ic_path).exists():
+                raise FileNotFoundError(
+                    f"Initial condition file not found at {raw_ic_path}. Please ensure that the files are named in the format `ic_unprocessed.nc`."
+                )
+            ic_raw = xr.open_dataset(raw_ic_path)
 
         # There is a case where MARBL tracers have multiple zdims, this is not supported for initial conditions:
         if type(reprocessed_var_map["depth_coord"]) == list:
