@@ -54,9 +54,11 @@ __all__ = [
 
 # Maximum tolerated disagreement (in degrees) between an hgrid.nc file's stored
 # `angle_dx` and the angle MOM6's expanded-supergrid method computes from the same
-# grid's x/y coordinates, before `experiment.hgrid` refuses to use it. A large
-# disagreement usually means the file's `angle_dx` came from a different tool or
-# rotation convention than mom6_forge/MOM6 expect.
+# grid's x/y coordinates. Above it, loading the hgrid warns, and setting up initial
+# conditions, boundaries or tides (which rotate velocities with `angle_dx`) raises until
+# `recalculate_rotation_angle()` is called. A large disagreement usually means the file's
+# `angle_dx` came from a different tool, unit or rotation convention than mom6_forge/MOM6
+# expect.
 ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES = 5.0
 
 
@@ -531,18 +533,41 @@ class experiment:
             self._validate_hgrid_rotation_angle(source=hgrid_path)
         return self.m6f_hgrid.supergrid.to_ds()
 
-    def _validate_hgrid_rotation_angle(self, source):
-        """Compare the loaded hgrid's stored ``angle_dx`` against the angle MOM6's
-        expanded-supergrid method computes from its ``x``/``y`` coordinates, and raise
-        if they disagree by more than :data:`ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES`.
+    def _angle_dx_discrepancy(self) -> float:
+        """Largest difference (degrees) between the hgrid's stored ``angle_dx`` and the
+        angle MOM6's expanded-supergrid method computes from its ``x``/``y`` coordinates.
         """
         supergrid = self.m6f_hgrid.supergrid
         expected_angle_dx = SupergridBase.calc_supergrid_rotation_angles_using_expanded_supergrid_method(
             supergrid.x, supergrid.y
         )
-        max_discrepancy = float(
-            np.nanmax(np.abs(supergrid.angle_dx - expected_angle_dx))
-        )
+        # Wrapped to [-180, 180): 179.9 and -179.9 degrees are 0.2 degrees apart
+        difference = (supergrid.angle_dx - expected_angle_dx + 180) % 360 - 180
+        return float(np.nanmax(np.abs(difference)))
+
+    def _require_consistent_angle_dx(self, purpose: str) -> None:
+        """Raise if ``angle_dx`` disagrees with the grid's coordinates by more than
+        :data:`ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES`: velocities for ``purpose`` are
+        rotated with it, so they would be wrong."""
+        self.hgrid  # ensures `m6f_hgrid` is populated (from disk if needed)
+        max_discrepancy = self._angle_dx_discrepancy()
+        if max_discrepancy > ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES:
+            raise ValueError(
+                f"Cannot set up {purpose}: the hgrid's `angle_dx` disagrees with the angle "
+                f"computed from its x/y coordinates by up to {max_discrepancy:.2f} degrees "
+                f"(threshold: {ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES} degrees), and "
+                "velocities are rotated with it. Call `recalculate_rotation_angle()` first."
+            )
+
+    def _validate_hgrid_rotation_angle(self, source: str | Path) -> None:
+        """Compare the loaded hgrid's stored ``angle_dx`` against the angle MOM6's
+        expanded-supergrid method computes from its ``x``/``y`` coordinates, and warn
+        if they disagree by more than :data:`ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES`.
+        Only a warning, so the experiment can still be built and
+        :meth:`recalculate_rotation_angle` called; using the angle raises until then
+        (:meth:`_require_consistent_angle_dx`).
+        """
+        max_discrepancy = self._angle_dx_discrepancy()
         if max_discrepancy > ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES:
             warnings.warn(
                 f"The `angle_dx` stored in {source} disagrees with the angle MOM6's "
@@ -551,7 +576,8 @@ class experiment:
                 f"{ANGLE_DX_DISCREPANCY_THRESHOLD_DEGREES} degrees). This usually means "
                 "the hgrid.nc came from a different tool or rotation convention. If the "
                 "MOM6-consistent angle is what you actually want, call "
-                "`recalculate_rotation_angle()` to overwrite it."
+                "`recalculate_rotation_angle()` to overwrite it. Until then, setting up "
+                "initial conditions, boundaries or tides raises an error."
             )
 
     def recalculate_rotation_angle(self):
@@ -559,8 +585,8 @@ class experiment:
         expanded-supergrid method, overwriting whatever is currently stored.
 
         Call this after hand-editing the hgrid's coordinates (e.g. via
-        ``TopoEditor``/manual rotation), or if :attr:`hgrid` raised a discrepancy
-        error and the MOM6-consistent angle is what you want.
+        ``TopoEditor``/manual rotation), or if loading the hgrid warned about a
+        discrepancy and the MOM6-consistent angle is what you want.
         """
         assert self.hgrid is not None, "No hgrid available"
         supergrid = self.m6f_hgrid.supergrid
@@ -814,18 +840,24 @@ class experiment:
         if orientation in self.segments:
             return self.segments[orientation]
 
+        self._require_consistent_angle_dx(f"the {orientation} boundary")
         topo = None
         if bathymetry_path is not None:
+            # A bathymetry that was asked for but cannot be used is an error: without it
+            # the boundaries would be written unmasked.
+            self.hgrid  # ensures `m6f_hgrid` is populated (from disk if needed)
             try:
-                self.hgrid  # ensures `m6f_hgrid` is populated (from disk if needed)
                 topo = Topo.from_topo_file(
                     self.m6f_hgrid,
                     bathymetry_path,
                     min_depth=self.minimum_depth,
                     git=False,
                 )
-            except Exception:
-                topo = None
+            except Exception as e:
+                raise ValueError(
+                    f"Could not build the land mask for the {orientation} boundary from "
+                    f"bathymetry_path={bathymetry_path}: {e}"
+                ) from e
 
         segment_name = "segment_{:03d}".format(
             self.find_MOM6_rectangular_orientation(orientation)
@@ -934,6 +966,7 @@ class experiment:
                 Either ``'height'`` or ``'thickness'``.
             regridding_method (Optional[str]): The type of regridding method to use. Defaults to self.regridding_method
         """
+        self._require_consistent_angle_dx("initial conditions")
         if regridding_method is None:
             regridding_method = self.regridding_method
 

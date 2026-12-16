@@ -199,3 +199,39 @@ def test_mask_dataset_no_dilation():
     assert ds["temp"].values[0, 1] == 20.0
     assert ds["temp"].values[0, 2] == 30.0
     assert ds["temp"].values[0, 4] == 50.0
+
+
+def _masked_segment():
+    return Segment(
+        lon=xr.DataArray([1.0, 2.0, 3.0], dims=["nx_segment_099"]),
+        lat=xr.DataArray([1.0, 1.0, 1.0], dims=["nx_segment_099"]),
+        angle=xr.DataArray([0.0, 0.0, 0.0], dims=["nx_segment_099"]),
+        segment_name="segment_099",
+        parallel="nx",
+        perpendicular="ny",
+        axis_to_expand=2,
+        mask=xr.DataArray([1, 1, 0], dims=["nx_segment_099"]),  # ocean, ocean, land
+    )
+
+
+def test_mask_dataset_raises_on_nan_over_ocean_below_surface():
+    """A missing value at an ocean point must raise, also below the first level
+    (it used to be replaced by 0, or missed if not in the first level)."""
+    temp = np.ones((1, 2, 1, 3))  # time, z, ny, nx
+    temp[0, 1, 0, 1] = np.nan  # ocean point, second level
+    ds = xr.Dataset(
+        {"temp": (("time", "nz", "ny_segment_099", "nx_segment_099"), temp)}
+    )
+    with pytest.raises(ValueError, match="1 missing values at ocean points"):
+        rgd.mask_dataset(ds, _masked_segment())
+
+
+def test_mask_dataset_nan_over_land_is_masked():
+    temp = np.ones((1, 2, 1, 3))
+    temp[0, :, 0, 2] = np.nan  # land point
+    ds = xr.Dataset(
+        {"temp": (("time", "nz", "ny_segment_099", "nx_segment_099"), temp)}
+    )
+    ds = rgd.mask_dataset(ds, _masked_segment(), fill_value=-999.0)
+    assert (ds["temp"].values[..., :2] == 1.0).all()
+    assert (ds["temp"].values[..., 2] == -999.0).all()

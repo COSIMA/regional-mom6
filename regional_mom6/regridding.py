@@ -389,6 +389,7 @@ def mask_dataset(
     This function masks the dataset using the segment's ocean(1)/land(0) mask
     (``segment.mask``, already aligned point-for-point with the segment's
     lon/lat). If ``segment.mask`` is ``None``, it fills all NaNs with 0 instead.
+    With a mask, missing values at ocean points raise a ValueError.
 
     Parameters
     ----------
@@ -413,20 +414,17 @@ def mask_dataset(
         else:
             mask = mask[np.newaxis, :]
 
+        ocean = mask == 1  # land is NaN, so False there
         for var in ds.data_vars.keys():
-            # Drop to just the Segment Dim
-            da = ds[var].isel({dim: 0 for dim in list(ds[var].dims)[:-2]}).squeeze()
-
-            nans_in_data = np.where(np.isnan(da))
-            nans_in_mask = np.where(np.isnan(mask.squeeze()))
-
-            # Check if all nans in the data are in the ocean and fill if so
-            if not np.isin(nans_in_data, nans_in_mask).all():
-                regridding_logger.warning(
-                    f"NaNs in {var} not in mask. Which means there are NaNs over ocean. There shoudn't be NaNs after the regridding & filling functions. Please report to the regional_mom6 github repository as an issue."
-                    + " These NaNs are filled with zeroes b/c they could cause issues with boundary conditions. Please check the final OBC files to make sure you're happy with this substitute!"
+            # Regridding and filling should leave no missing values over the ocean. Any
+            # left would end up as a value in the boundary file (fill_value below), so stop.
+            nan_over_ocean = np.isnan(ds[var].values) & ocean
+            if nan_over_ocean.any():
+                raise ValueError(
+                    f"{var}: {int(nan_over_ocean.sum())} missing values at ocean points of "
+                    f"{segment.segment_name} after regridding and filling. Check the source "
+                    "data covers the segment, and the fill_method."
                 )
-                ds[var] = ds[var].fillna(0)
 
             # Apply the mask where land is NaN (using values because of conflicting indexes)
             ds[var].values = ds[var] * mask
