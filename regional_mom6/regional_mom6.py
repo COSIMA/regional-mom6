@@ -1749,6 +1749,9 @@ class experiment:
                 this distance of the cell it lands on. Default: one cell.
             max_cells (Optional[int]): Spread each point over at most this many cells.
 
+        Where each point went is written to ``<field>_routing.nc``; plot it with
+        ``regional_mom6.runoff.plot_routing`` to check the settings.
+
         Returns:
             The path of the file written. The matching ``data_table`` line is
             ``"ICE", "<field>", "<field>", "./INPUT/<field>.nc", "none", 1.0``.
@@ -1764,7 +1767,7 @@ class experiment:
         self.bathymetry  # ensures `m6f_bathymetry` is populated (from disk if needed)
         grid, mask = self.m6f_hgrid, self.m6f_bathymetry.tmask
         discharge = rof.select_times(discharge, *self.date_range[:2])
-        flux = rof.route_discharge(
+        flux, routing = rof.route_discharge(
             discharge,
             grid.tlon.values,
             grid.tlat.values,
@@ -1780,6 +1783,7 @@ class experiment:
             "calving": "solid discharge (frozen runoff)",
         }[field]
         rof.write_flux(flux, grid.tlon.values, grid.tlat.values, path, field, long_name)
+        routing.to_netcdf(self.mom_input_dir / f"{field}_routing.nc")
         return path
 
     def setup_chl(self, processed_seawifs_path, output_path=None):
@@ -1801,7 +1805,6 @@ class experiment:
             output_path = (
                 self.mom_input_dir / f"seawifs-clim-1997-2010-{self.expt_name}.nc"
             )
-
         return interpolate_and_fill_seawifs(
             self.m6f_hgrid,
             self.m6f_bathymetry,

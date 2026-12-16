@@ -43,8 +43,9 @@ def routing_matrix(
     spread_radius_km: float | None = None,
     max_cells: int | None = None,
     names: np.ndarray | None = None,
-) -> coo_matrix:
-    """Return the sparse matrix that turns discharge at points (kg/s) into a flux on the grid (kg/m2/s).
+) -> tuple[coo_matrix, xr.Dataset]:
+    """Return the sparse matrix that turns discharge at points (kg/s) into a flux on the grid
+    (kg/m2/s), and where each point goes.
 
     Points outside the grid are dropped: a point is inside if it lies within one cell size
     (the square root of the cell area) of the nearest cell centre, land or ocean. Every other
@@ -66,7 +67,10 @@ def routing_matrix(
         names: Names of the points, for the printed summary.
 
     Returns:
-        A matrix of shape (ny * nx, number of points).
+        A matrix of shape (ny * nx, number of points), and a dataset with, for each point, its
+        position, the position of the ocean cell it lands on, the distance moved, and whether
+        it was put on the grid (``status`` 0), dropped as outside the grid (1), or dropped as
+        farther than ``max_distance_km`` from the ocean (2). See ``plot_routing``.
     """
     point_lon = np.asarray(point_lon, dtype=float).ravel()
     point_lat = np.asarray(point_lat, dtype=float).ravel()
@@ -125,9 +129,45 @@ def routing_matrix(
         cols.extend([p] * cells.size)
         weights.extend(1.0 / (cells.size * area[cells]))
 
-    return coo_matrix(
+    matrix = coo_matrix(
         (weights, (rows, cols)), shape=(np.asarray(lon).size, point_lon.size)
     )
+    landing_cell = wet[landing]
+    status = np.where(inside, np.where(keep, 0, 2), 1).astype("int8")
+    routing = xr.Dataset(
+        {
+            "lon": ("point", point_lon, {"units": "degrees_east"}),
+            "lat": ("point", point_lat, {"units": "degrees_north"}),
+            "landing_lon": (
+                "point",
+                np.asarray(lon, dtype=float).ravel()[landing_cell],
+                {"units": "degrees_east"},
+            ),
+            "landing_lat": (
+                "point",
+                np.asarray(lat, dtype=float).ravel()[landing_cell],
+                {"units": "degrees_north"},
+            ),
+            "moved": ("point", moved_km, {"units": "km"}),
+            "status": (
+                "point",
+                status,
+                {
+                    "flag_values": np.array([0, 1, 2], dtype="int8"),
+                    "flag_meanings": "on_grid outside_grid farther_than_max_distance",
+                },
+            ),
+            "name": ("point", np.asarray(names).astype(str)),
+        },
+        attrs={
+            "max_distance_km": "none" if max_distance_km is None else max_distance_km,
+            "spread_radius_km": (
+                "none" if spread_radius_km is None else spread_radius_km
+            ),
+            "max_cells": "none" if max_cells is None else max_cells,
+        },
+    )
+    return matrix, routing
 
 
 def route_discharge(
@@ -137,8 +177,9 @@ def route_discharge(
     area: np.ndarray,
     ocean_mask: np.ndarray,
     **kwargs,
-) -> xr.DataArray:
-    """Return discharge at points as a flux on the grid (kg/m2/s), conserving mass.
+) -> tuple[xr.DataArray, xr.Dataset]:
+    """Return discharge at points as a flux on the grid (kg/m2/s), conserving mass, and where
+    each point goes (see ``routing_matrix``; with the mean discharge of each point added).
 
     Arguments:
         discharge: Discharge (kg/s) with dimensions (time, point) and coordinates ``lon`` and
@@ -147,9 +188,9 @@ def route_discharge(
         **kwargs: Passed to ``routing_matrix``.
 
     Returns:
-        The flux with dimensions (time, ny, nx).
+        The flux with dimensions (time, ny, nx), and the routing dataset.
     """
-    matrix = routing_matrix(
+    matrix, routing = routing_matrix(
         discharge["lon"].values,
         discharge["lat"].values,
         lon,
@@ -158,16 +199,23 @@ def route_discharge(
         ocean_mask,
         names=discharge["name"].values if "name" in discharge.coords else None,
         **kwargs,
-    ).tocsr()
+    )
+    matrix = matrix.tocsr()
     ny, nx = np.shape(lon)
     q = np.nan_to_num(discharge.transpose("time", "point").values)
     flux = (matrix @ q.T).T.reshape(-1, ny, nx)
-    return xr.DataArray(
+    routing["discharge"] = (
+        "point",
+        np.nanmean(q, axis=0),
+        {"units": "kg s-1", "long_name": "mean discharge"},
+    )
+    flux = xr.DataArray(
         flux,
         dims=("time", "ny", "nx"),
         coords={"time": discharge["time"].values},
         attrs={"units": "kg m-2 s-1"},
     )
+    return flux, routing
 
 
 def geus_solid_discharge(path: str | Path) -> xr.DataArray:
@@ -252,3 +300,120 @@ def write_flux(
         for n in range(flux.sizes["time"]):
             t[n] = days[n]
             v[n] = flux.isel(time=n).values
+
+
+def plot_routing(
+    routing: xr.Dataset,
+    lon: np.ndarray,
+    lat: np.ndarray,
+    ocean_mask: np.ndarray,
+    extent: tuple[float, float, float, float] | None = None,
+    ax=None,
+):
+    """Plot where each point goes: its position (circle, size by discharge), a line to the
+    ocean cell it lands on (dot), and dropped points (crosses), over the coastline of the grid.
+
+    Arguments:
+        routing: The dataset written by ``experiment.setup_runoff`` (``<field>_routing.nc``)
+            or returned by ``route_discharge``.
+        lon, lat, ocean_mask: The grid (2-D), as for ``route_discharge``.
+        extent: (west, east, south, north) in degrees to zoom to. Default: all points.
+        ax: Axes to draw on; with cartopy installed a cartopy ``GeoAxes``. Default: a new
+            figure, in a stereographic projection centred on the points if cartopy is
+            installed, else in longitude and latitude.
+
+    Returns:
+        The axes.
+    """
+    import matplotlib.pyplot as plt
+
+    try:
+        import cartopy.crs as ccrs
+
+        geo = {"transform": ccrs.PlateCarree()}
+    except ImportError:
+        ccrs, geo = None, {}
+
+    on = routing["status"].values == 0
+    if extent is None:
+        x, y = routing["lon"].values, routing["lat"].values
+        extent = (x.min() - 1, x.max() + 1, max(y.min() - 1, -90), min(y.max() + 1, 90))
+    if ax is None:
+        if ccrs is not None:
+            projection = ccrs.Stereographic(
+                central_longitude=float(np.mean(extent[:2])),
+                central_latitude=float(np.mean(extent[2:])),
+            )
+            ax = plt.figure(figsize=(8, 8)).add_subplot(projection=projection)
+        else:
+            ax = plt.figure(figsize=(8, 8)).add_subplot()
+    if ccrs is not None and hasattr(ax, "set_extent"):
+        ax.set_extent(extent, crs=ccrs.PlateCarree())
+    else:
+        ax.set_xlim(extent[:2])
+        ax.set_ylim(extent[2:])
+
+    ## Coastline of the grid, from the cells inside the extent (avoids seams elsewhere)
+    lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
+    near = (
+        (lat >= extent[2] - 1)
+        & (lat <= extent[3] + 1)
+        & (((lon - extent[0]) % 360) <= ((extent[1] - extent[0]) % 360 or 360) + 2)
+    )
+    rows, cols = np.flatnonzero(near.any(axis=1)), np.flatnonzero(near.any(axis=0))
+    if rows.size and cols.size:
+        block = np.s_[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
+        ax.contour(
+            lon[block],
+            lat[block],
+            (np.asarray(ocean_mask)[block] > 0).astype(float),
+            levels=[0.5],
+            colors="0.4",
+            linewidths=0.6,
+            **geo,
+        )
+
+    q = routing["discharge"].values if "discharge" in routing else np.ones(on.size)
+    size = 4 + 60 * np.sqrt(np.nan_to_num(q) / max(np.nanmax(q), 1e-30))
+    ax.scatter(
+        routing["lon"][on],
+        routing["lat"][on],
+        s=size[on],
+        facecolors="none",
+        edgecolors="tab:blue",
+        linewidths=0.8,
+        label="original position",
+        zorder=3,
+        **geo,
+    )
+    for p in np.flatnonzero(on):
+        ax.plot(
+            [routing["lon"][p], routing["landing_lon"][p]],
+            [routing["lat"][p], routing["landing_lat"][p]],
+            color="tab:red",
+            lw=0.7,
+            zorder=4,
+            **geo,
+        )
+    ax.scatter(
+        routing["landing_lon"][on],
+        routing["landing_lat"][on],
+        s=6,
+        color="tab:red",
+        label="ocean cell it lands on",
+        zorder=5,
+        **geo,
+    )
+    if (~on).any():
+        ax.scatter(
+            routing["lon"][~on],
+            routing["lat"][~on],
+            s=20,
+            marker="x",
+            color="0.2",
+            label="dropped",
+            zorder=3,
+            **geo,
+        )
+    ax.legend(loc="lower left", fontsize=8)
+    return ax

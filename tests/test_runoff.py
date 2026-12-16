@@ -42,7 +42,7 @@ def test_route_discharge_lands_on_nearest_ocean_cell_and_conserves_mass():
     times = pd.date_range("2000-01-01", periods=2, freq="D")
     q = point_discharge([0.92, 0.5], [61.03, 60.5], [[1e6, 2e6], [3e6, 4e6]], times)
 
-    flux = rof.route_discharge(q, lon, lat, area, ocean)
+    flux, routing = rof.route_discharge(q, lon, lat, area, ocean)
 
     np.testing.assert_allclose(total(flux, area), [3e6, 7e6], rtol=1e-12)
     assert (flux.values[:, ~ocean] == 0).all()
@@ -58,7 +58,7 @@ def test_route_discharge_spreads_over_cells():
     times = pd.date_range("2000-01-01", periods=1)
     q = point_discharge([0.95], [61.0], [[1e6]], times)
 
-    flux = rof.route_discharge(
+    flux, routing = rof.route_discharge(
         q, lon, lat, area, ocean, spread_radius_km=30, max_cells=8
     )
 
@@ -73,7 +73,7 @@ def test_route_discharge_keeps_points_far_inland_and_drops_points_outside(capsys
     ## 1 km from the ocean; 50 km inland (on the grid's land); 3 degrees east of the grid
     q = point_discharge([0.95, 0.05, 6.0], [61.0, 61.0, 61.0], [[1e6, 5e6, 7e6]], times)
 
-    flux = rof.route_discharge(q, lon, lat, area, ocean)
+    flux, routing = rof.route_discharge(q, lon, lat, area, ocean)
 
     np.testing.assert_allclose(total(flux, area), [6e6], rtol=1e-12)
     out = capsys.readouterr().out
@@ -86,7 +86,7 @@ def test_route_discharge_max_distance(capsys):
     times = pd.date_range("2000-01-01", periods=1)
     q = point_discharge([0.95, 0.05], [61.0, 61.0], [[1e6, 5e6]], times)
 
-    flux = rof.route_discharge(q, lon, lat, area, ocean, max_distance_km=20)
+    flux, routing = rof.route_discharge(q, lon, lat, area, ocean, max_distance_km=20)
 
     np.testing.assert_allclose(total(flux, area), [1e6], rtol=1e-12)
     assert "1 farther than 20 km from the ocean dropped" in capsys.readouterr().out
@@ -153,6 +153,7 @@ def test_setup_runoff_writes_calving_on_the_grid(tmp_path):
 
     out = xr.open_dataset(path)
     assert path.name == "calving.nc"
+    assert (tmp_path / "calving_routing.nc").exists()
     assert out.calving.attrs["units"] == "kg m-2 s-1"
     ## 2000-01-08, -15 and -22 cover 10 to 20 January
     assert list(out.time.values) == list(times[1:4].values)
@@ -161,3 +162,26 @@ def test_setup_runoff_writes_calving_on_the_grid(tmp_path):
     )
     with pytest.raises(ValueError, match="field"):
         experiment.setup_runoff(expt, q, field="icebergs")
+
+
+def test_routing_records_where_points_go_and_plots(tmp_path):
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    lon, lat, area, ocean = small_grid()
+    times = pd.date_range("2000-01-01", periods=1)
+    q = point_discharge([0.92, 6.0], [61.03, 61.0], [[1e6, 2e6]], times)
+
+    flux, routing = rof.route_discharge(q, lon, lat, area, ocean)
+
+    assert list(routing.status.values) == [0, 1]
+    np.testing.assert_allclose(
+        [routing.landing_lon[0], routing.landing_lat[0]], [1.05, 61.05]
+    )
+    assert 7 < float(routing.moved[0]) < 12
+    np.testing.assert_allclose(routing.discharge, [1e6, 2e6])
+    routing.to_netcdf(tmp_path / "routing.nc")
+    ax = rof.plot_routing(
+        xr.open_dataset(tmp_path / "routing.nc"), lon, lat, ocean, extent=(0, 3, 60, 62)
+    )
+    ax.figure.savefig(tmp_path / "routing.png")
+    assert (tmp_path / "routing.png").stat().st_size > 0
