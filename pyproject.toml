@@ -23,6 +23,9 @@ dependencies = [
   "mom6_forge>=0.3.0,<0.4.0"
 ]
 
+[project.optional-dependencies]
+arco = ["gcsfs", "zarr"]
+
 
 [build-system]
 requires = ["setuptools", "setuptools_scm[toml]"]

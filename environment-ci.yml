@@ -6,3 +6,4 @@ dependencies:
   - esmpy
   - numpy
   - xesmf
+  - zarr

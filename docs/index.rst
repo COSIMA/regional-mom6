@@ -23,7 +23,7 @@ Features
 - Generates multiple types of horizontal and vertical grid utilising NCAR's [MOM6_forge](https://github.com/NCAR/mom6_forge/tree/280ab8f8321d4033d41e4b05f1645fe511cd552f)
 - Removes non-advective cells from the bathymetry that cause the model to crash.
 - Interpolates input data, which can be on any Arakawa grid at any resolution. No pre-processing of forcing datasets is generally required.
-- Converts ERA5 surface data to fields appropriate for MOM6 surface forcing
+- Converts ERA5 surface data to fields appropriate for MOM6 surface forcing (from downloaded files or streamed from ARCO-ERA5 on Google Cloud)
 - Handle slicing across 'seams' in of the forcing input datasets (e.g., when the regional
   configuration includes longitude 180 and the forcing longitude is defined in [-180, 180]).
 - Handles metadata encoding.
