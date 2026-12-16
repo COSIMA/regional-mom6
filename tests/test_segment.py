@@ -945,3 +945,42 @@ def test_regrid_tides_regridders_manual_reuse(
         regridders=cached_regridders,
     )
     assert call_count["n"] == 3  # not rebuilt
+
+
+def test_regrid_velocity_tracers_rotates_onto_grid(toy_glorys_ds, tmp_path):
+    """Source velocities are eastward/northward; the segment's output must be along the
+    grid axes. With the grid's x-axis pointing north (angle_dx = 90), a uniform eastward
+    current is u = 0, v = -1 on the grid."""
+    outfolder = tmp_path / "inputdir"
+    outfolder.mkdir()
+    ds = toy_glorys_ds
+    ds["u"][:] = 1.0  # eastward
+    infile = tmp_path / "raw.nc"
+    ds.to_netcdf(infile)
+
+    seg_name = "segment_099"
+    segment = Segment(
+        lon=xr.DataArray([3.0, 3.0], dims=[f"ny_{seg_name}"]),
+        lat=xr.DataArray([2.5, 3.5], dims=[f"ny_{seg_name}"]),
+        angle=xr.DataArray([90.0, 90.0], dims=[f"ny_{seg_name}"]),
+        segment_name=seg_name,
+        parallel="ny",
+        perpendicular="nx",
+        axis_to_expand=3,
+        mask=None,
+    )
+    varnames = {
+        "xh": "lon",
+        "yh": "lat",
+        "time": "time",
+        "eta": "eta",
+        "zl": "depth",
+        "u": "u",
+        "v": "v",
+        "tracers": {"temp": "temp", "salt": "salt"},
+    }
+    segment_out, _ = segment.regrid_velocity_tracers(
+        infile, varnames, outfolder, "2003-01-01 00:00:00", arakawa_grid="A"
+    )
+    np.testing.assert_allclose(segment_out[f"u_{seg_name}"].values, 0.0, atol=1e-6)
+    np.testing.assert_allclose(segment_out[f"v_{seg_name}"].values, -1.0, atol=1e-6)
