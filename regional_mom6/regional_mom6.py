@@ -2241,6 +2241,7 @@ class experiment:
         """
         Setup the ERA5 forcing files for the experiment. This assumes that
         all of the ERA5 data in the prescribed date range are downloaded.
+        Only the hours from ``date_range[0]`` to ``date_range[1]`` are written.
         We need the following fields: "2t", "10u", "10v", "sp", "2d", "msdwswrf",
         "msdwlwrf", "lsrr", and "crr".
 
@@ -2298,6 +2299,21 @@ class experiment:
                 decode_times=False,
                 chunks={"longitude": 100, "latitude": 100},
             )
+
+            ## Keep only the hours in date_range: the files hold whole months, and the
+            ## time axis written below counts from date_range[0]
+            times = xr.decode_cf(ds[["time"]]).time
+            ds = ds.isel(
+                time=(
+                    (times >= np.datetime64(self.date_range[0]))
+                    & (times <= np.datetime64(self.date_range[1]))
+                ).values
+            )
+            if ds.time.size == 0:
+                raise ValueError(
+                    f"No {fname} data between {self.date_range[0]} and "
+                    f"{self.date_range[1]} in {era5_path}"
+                )
 
             ## Cut out this variable to our domain size
             rawdata[fname] = longitude_slicer(
