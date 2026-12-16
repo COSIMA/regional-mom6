@@ -559,10 +559,9 @@ def _write_hgrid_with_bad_angle_calc(tmp_path, grid, angle_offset_degrees):
     return input_dir
 
 
-def test_hgrid_property_raises_on_stale_angle_dx(tmp_path, grid, vgrid):
-    """A large angle_dx discrepancy discovered on a *lazy* hgrid.nc load (i.e. not
-    during __init__ itself) should hard-error, pointing at recalculate_rotation_angle.
-    """
+def test_hgrid_property_warns_on_stale_angle_dx(tmp_path, grid, vgrid):
+    """A large angle_dx discrepancy found when loading hgrid.nc only warns, pointing at
+    recalculate_rotation_angle, so the experiment can still be built."""
     input_dir = _write_hgrid_with_bad_angle_calc(
         tmp_path, grid, angle_offset_degrees=45.0
     )
@@ -575,6 +574,44 @@ def test_hgrid_property_raises_on_stale_angle_dx(tmp_path, grid, vgrid):
             hgrid_type="from_file",
             vgrid_type=vgrid,
         )
+
+
+def test_stale_angle_dx_blocks_setup_until_recalculated(tmp_path, grid, vgrid):
+    """Boundaries and initial conditions rotate velocities with angle_dx, so they must
+    refuse a stale angle_dx until recalculate_rotation_angle() is called."""
+    input_dir = _write_hgrid_with_bad_angle_calc(
+        tmp_path, grid, angle_offset_degrees=45.0
+    )
+    with pytest.warns(UserWarning, match="recalculate_rotation_angle"):
+        expt = experiment(
+            date_range=["2003-01-01 00:00:00", "2003-01-01 00:00:00"],
+            mom_run_dir=tmp_path / "rundir",
+            mom_input_dir=input_dir,
+            hgrid_type="from_file",
+            vgrid_type=vgrid,
+        )
+    with pytest.raises(ValueError, match="recalculate_rotation_angle"):
+        expt._get_segment("east")
+    with pytest.raises(ValueError, match="recalculate_rotation_angle"):
+        expt.setup_initial_condition(tmp_path / "unused.nc", {})
+
+    expt.recalculate_rotation_angle()
+    assert expt._get_segment("east") is not None
+
+
+def test_angle_dx_differing_by_360_degrees_is_consistent(tmp_path, grid, vgrid):
+    """Angles are compared modulo 360 degrees (e.g. 179.9 and -179.9 are close)."""
+    input_dir = _write_hgrid_with_bad_angle_calc(
+        tmp_path, grid, angle_offset_degrees=360.0
+    )
+    expt = experiment(
+        date_range=["2003-01-01 00:00:00", "2003-01-01 00:00:00"],
+        mom_run_dir=tmp_path / "rundir",
+        mom_input_dir=input_dir,
+        hgrid_type="from_file",
+        vgrid_type=vgrid,
+    )
+    assert expt._angle_dx_discrepancy() < 1e-6
 
 
 def test_recalculate_rotation_angle_is_noop_for_consistent_grid(tmp_path, grid, vgrid):
