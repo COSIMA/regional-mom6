@@ -4,6 +4,7 @@ the ocean cells of a MOM6 grid, conserving mass."""
 import warnings
 from pathlib import Path
 
+import dask.array as da
 import netCDF4
 import numpy as np
 import xarray as xr
@@ -188,7 +189,8 @@ def route_discharge(
         **kwargs: Passed to ``routing_matrix``.
 
     Returns:
-        The flux with dimensions (time, ny, nx), and the routing dataset.
+        The flux with dimensions (time, ny, nx), as a lazy (dask) array computed one record
+        at a time, and the routing dataset.
     """
     matrix, routing = routing_matrix(
         discharge["lon"].values,
@@ -203,7 +205,17 @@ def route_discharge(
     matrix = matrix.tocsr()
     ny, nx = np.shape(lon)
     q = np.nan_to_num(discharge.transpose("time", "point").values)
-    flux = (matrix @ q.T).T.reshape(-1, ny, nx)
+
+    def to_grid(block):
+        return (matrix @ block.T).T.reshape(-1, ny, nx).astype("float32")
+
+    ## Lazy: one record of (ny, nx) is computed at a time when written
+    flux = da.from_array(q, chunks=(1, q.shape[1])).map_blocks(
+        to_grid,
+        chunks=((1,) * q.shape[0], (ny,), (nx,)),
+        new_axis=2,
+        dtype="float32",
+    )
     routing["discharge"] = (
         "point",
         np.nanmean(q, axis=0),
@@ -245,6 +257,62 @@ def geus_solid_discharge(path: str | Path) -> xr.DataArray:
         "source": "GEUS, doi:10.22008/promice/data/ice_discharge/d/v02",
     }
     return discharge
+
+
+def glofas_river_mouths(
+    discharge: xr.DataArray, ldd: xr.DataArray, chunk: int = 31
+) -> xr.DataArray:
+    """Return GloFAS river discharge at the river mouths (kg/s).
+
+    GloFAS discharge is accumulated along each river, so only the mouths may be used, or a
+    river is counted many times. The mouths are the pits of the GloFAS local drainage
+    direction map (``ldd == 5``); every catchment ends in exactly one, so all of them are
+    kept, including small ones (most of Greenland's runoff leaves through small mouths).
+    Pits without discharge in the period (inland sinks, outside the discharge file) are left out.
+
+    Arguments:
+        discharge: GloFAS daily discharge (m3/s), e.g. ``dis24``, with dimensions (time,
+            latitude, longitude). Read ``chunk`` records at a time, so it can be a lazily
+            opened file of many years.
+        ldd: The GloFAS local drainage direction map of the same version
+            (``ldd_glofas_v4_0.nc``), with coordinates ``lat`` and ``lon`` or ``latitude`` and
+            ``longitude``; it may cover more than ``discharge``.
+        chunk: Number of records read at a time.
+
+    Returns:
+        Discharge in kg/s (density 1000 kg/m3) with dimensions (time, point) and coordinates
+        ``lon`` and ``lat``, with the times of ``discharge``.
+    """
+    ldd = ldd.rename(
+        {k: v for k, v in (("lat", "latitude"), ("lon", "longitude")) if k in ldd.dims}
+    )
+    ldd = ldd.sel(
+        latitude=discharge["latitude"],
+        longitude=discharge["longitude"],
+        method="nearest",
+        tolerance=1e-3,
+    )
+    j, i = np.nonzero(ldd.values == 5)
+    values = np.empty((discharge.sizes["time"], j.size), dtype="float32")
+    dims = ("time", "latitude", "longitude")
+    for t0 in range(0, discharge.sizes["time"], chunk):
+        block = discharge.isel(time=slice(t0, t0 + chunk)).transpose(*dims).values
+        values[t0 : t0 + block.shape[0]] = block[:, j, i]
+    has_water = np.nan_to_num(values).max(axis=0) > 0
+    values = np.nan_to_num(values[:, has_water]) * 1000.0
+    return xr.DataArray(
+        values,
+        dims=("time", "point"),
+        coords={
+            "time": discharge["time"].values,
+            "lon": ("point", discharge["longitude"].values[i[has_water]].astype(float)),
+            "lat": ("point", discharge["latitude"].values[j[has_water]].astype(float)),
+        },
+        attrs={
+            "units": "kg s-1",
+            "long_name": "river discharge at GloFAS river mouths",
+        },
+    )
 
 
 def select_times(discharge: xr.DataArray, start, end) -> xr.DataArray:

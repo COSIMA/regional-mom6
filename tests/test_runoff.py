@@ -44,13 +44,13 @@ def test_route_discharge_lands_on_nearest_ocean_cell_and_conserves_mass():
 
     flux, routing = rof.route_discharge(q, lon, lat, area, ocean)
 
-    np.testing.assert_allclose(total(flux, area), [3e6, 7e6], rtol=1e-12)
+    np.testing.assert_allclose(total(flux, area), [3e6, 7e6], rtol=1e-6)
     assert (flux.values[:, ~ocean] == 0).all()
     ## The first point lands on the ocean cell next to it, the second (0.5 degrees
     ## inland, within 50 km) on the coastal cell at its latitude
     for (x, y), q0 in (((1.05, 61.05), 1e6), ((1.05, 60.55), 2e6)):
         j, i = np.unravel_index(np.argmin(abs(lon - x) + abs(lat - y)), lon.shape)
-        np.testing.assert_allclose(flux.values[0, j, i] * area[j, i], q0, rtol=1e-12)
+        np.testing.assert_allclose(flux.values[0, j, i] * area[j, i], q0, rtol=1e-6)
 
 
 def test_route_discharge_spreads_over_cells():
@@ -64,7 +64,7 @@ def test_route_discharge_spreads_over_cells():
 
     assert np.count_nonzero(flux.values[0]) == 8
     assert (flux.values[0][~ocean] == 0).all()
-    np.testing.assert_allclose(total(flux, area), [1e6], rtol=1e-12)
+    np.testing.assert_allclose(total(flux, area), [1e6], rtol=1e-6)
 
 
 def test_route_discharge_keeps_points_far_inland_and_drops_points_outside(capsys):
@@ -75,7 +75,7 @@ def test_route_discharge_keeps_points_far_inland_and_drops_points_outside(capsys
 
     flux, routing = rof.route_discharge(q, lon, lat, area, ocean)
 
-    np.testing.assert_allclose(total(flux, area), [6e6], rtol=1e-12)
+    np.testing.assert_allclose(total(flux, area), [6e6], rtol=1e-6)
     out = capsys.readouterr().out
     assert "2 of 3 points put on the grid; 1 outside the grid dropped" in out
     assert "moved farthest to the ocean: 1 5" in out
@@ -88,7 +88,7 @@ def test_route_discharge_max_distance(capsys):
 
     flux, routing = rof.route_discharge(q, lon, lat, area, ocean, max_distance_km=20)
 
-    np.testing.assert_allclose(total(flux, area), [1e6], rtol=1e-12)
+    np.testing.assert_allclose(total(flux, area), [1e6], rtol=1e-6)
     assert "1 farther than 20 km from the ocean dropped" in capsys.readouterr().out
 
 
@@ -185,3 +185,30 @@ def test_routing_records_where_points_go_and_plots(tmp_path):
     )
     ax.figure.savefig(tmp_path / "routing.png")
     assert (tmp_path / "routing.png").stat().st_size > 0
+
+
+def test_glofas_river_mouths_takes_only_pits():
+    lat = np.array([61.0, 60.95, 60.9])
+    lon = np.array([0.0, 0.05, 0.1, 0.15])
+    ## River flowing east along the middle row and ending in a pit at 0.1 E; a pit at
+    ## 0.15 E in the top row without water (inland sink); the ldd covers more than the data
+    ldd = xr.DataArray(
+        [[6, 6, 6, 5], [6, 6, 5, 4], [8, 8, 8, 8], [1, 1, 1, 1]],
+        dims=("lat", "lon"),
+        coords={"lat": [61.0, 60.95, 60.9, 60.85], "lon": lon},
+    )
+    times = pd.date_range("2000-01-01", periods=3)
+    dis = np.zeros((3, 3, 4), dtype="float32")
+    dis[:, 1, :3] = np.array([1.0, 2.0, 3.0]) * np.array([[1], [2], [3]])  # m3/s
+    discharge = xr.DataArray(
+        dis,
+        dims=("time", "latitude", "longitude"),
+        coords={"time": times, "latitude": lat, "longitude": lon},
+    )
+
+    q = rof.glofas_river_mouths(discharge, ldd, chunk=2)
+
+    assert q.sizes["point"] == 1
+    assert (float(q.lon[0]), float(q.lat[0])) == (0.1, 60.95)
+    np.testing.assert_allclose(q.isel(point=0), [3000.0, 6000.0, 9000.0])
+    assert q.attrs["units"] == "kg s-1"
