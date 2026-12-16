@@ -1391,7 +1391,6 @@ class experiment:
         bathymetry_path=None,
         regridding_method=None,
         fill_method=None,
-        time_units: str = "days",
     ):
         """
         A wrapper for :func:`~setup_single_boundary`. Given a list of up to four cardinal directions,
@@ -1416,10 +1415,6 @@ class experiment:
                 boundary condition is not masked.
             regridding_method (Optional[str]): The type of regridding method to use. Defaults to self.regridding_method
             fill_method (Function): Fill method to use throughout the function. Default is ``self.fill_method``
-            time_units (str): Passed to :meth:`Segment.regrid_velocity_tracers`. Default
-                ``"days"``: output times are 0, 1, 2, ... days from the start date, i.e. the
-                source is assumed to be daily from the start date. Units with "since" (e.g.
-                ``"hours since 1950-01-01"``, those of the source's time) keep the source's times.
         """
         if regridding_method is None:
             regridding_method = self.regridding_method
@@ -1476,7 +1471,6 @@ class experiment:
                 bathymetry_path=bathymetry_path,
                 regridding_method=regridding_method,
                 fill_method=fill_method,
-                time_units=time_units,
             )
 
         # Scrape the bgc var names into their own files for the boundary conditions (required for generic tracers at the moment, Apr 2026)
@@ -1526,7 +1520,6 @@ class experiment:
         bathymetry_path=None,
         regridding_method=None,
         fill_method=None,
-        time_units: str = "days",
     ):
         """
         Set up a boundary forcing file for a given ``orientation``.
@@ -1548,8 +1541,6 @@ class experiment:
                 the boundary condition is not masked.
             regridding_method (Optional[str]): The type of regridding method to use. Defaults to self.regridding_method
             fill_method (Function): Fill method to use throughout the function. Default is ``rgd.fill_missing_data``
-            time_units (str): Passed to :meth:`Segment.regrid_velocity_tracers`, see
-                :meth:`setup_ocean_state_boundaries`. Default ``"days"``.
 
         """
         if regridding_method is None:
@@ -1577,7 +1568,6 @@ class experiment:
             arakawa_grid=arakawa_grid,
             regridding_method=regridding_method,
             fill_method=fill_method,
-            time_units=time_units,
             repeat_year_forcing=self.repeat_year_forcing,
         )
 

@@ -760,9 +760,8 @@ def _daily_boundary_files(tmp_path):
 
 
 @pytest.mark.parametrize("source_kind", ["list", "glob", "dataset"])
-def test_setup_ocean_state_boundaries_one_source_keeps_times(tmp_path, source_kind):
-    """One source for all boundaries (list of files, glob, or Dataset), with the
-    source's own times kept via time_units."""
+def test_setup_ocean_state_boundaries_one_source(tmp_path, source_kind):
+    """One source for all boundaries: a list of files, a glob, or a Dataset."""
     files = _daily_boundary_files(tmp_path)
     source = {
         "list": files,
@@ -793,13 +792,10 @@ def test_setup_ocean_state_boundaries_one_source_keeps_times(tmp_path, source_ki
         "v": "v",
         "tracers": {"temp": "temp", "salt": "salt"},
     }
-    expt.setup_ocean_state_boundaries(
-        source, varnames, time_units="hours since 1950-01-01"
-    )
+    expt.setup_ocean_state_boundaries(source, varnames)
     for seg in ["001", "002"]:
         out = xr.open_dataset(
             expt.mom_input_dir / f"forcing_obc_segment_{seg}.nc", decode_times=False
         )
-        np.testing.assert_array_equal(out.time.values, [403212.0, 403236.0])
-        assert out.time.attrs["units"] == "hours since 1950-01-01"
+        assert out.sizes["time"] == 2
         np.testing.assert_allclose(out[f"temp_segment_{seg}"].isel(time=1), 11.0)
