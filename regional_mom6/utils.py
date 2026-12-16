@@ -255,6 +255,30 @@ def rotate(u, v, radian_angle):
     return u_rot, v_rot
 
 
+def earth_to_grid(
+    u: np.ndarray | xr.DataArray,
+    v: np.ndarray | xr.DataArray,
+    angle_dx: np.ndarray | xr.DataArray | float,
+) -> tuple[np.ndarray | xr.DataArray, np.ndarray | xr.DataArray]:
+    """
+    Rotate eastward/northward velocity components onto the model grid's axes.
+
+    ``angle_dx`` is the angle of the grid's x-axis, counter-clockwise from east, in degrees
+    (the hgrid convention). The grid components are
+    ``u_grid = u cos(angle_dx) + v sin(angle_dx)`` and
+    ``v_grid = -u sin(angle_dx) + v cos(angle_dx)``, i.e. a clockwise rotation by ``angle_dx``.
+
+    Arguments:
+        u (xarray.DataArray): The eastward component of the velocity.
+        v (xarray.DataArray): The northward component of the velocity.
+        angle_dx (xarray.DataArray): Angle of the grid's x-axis from east (degrees).
+
+    Returns:
+        Tuple[xarray.DataArray, xarray.DataArray]: The velocity components along the grid's x- and y-axes.
+    """
+    return rotate(u, v, radian_angle=-np.radians(angle_dx))
+
+
 def is_rectilinear_hgrid(hgrid: xr.Dataset, rtol: float = 1e-3) -> bool:
     """
     Check if the ``hgrid`` is a rectilinear grid by comparing the first and last rows and columns of the tlon and tlat arrays.
