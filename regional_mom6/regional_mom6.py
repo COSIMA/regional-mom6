@@ -26,6 +26,7 @@ from regional_mom6.grid import Grid
 from regional_mom6.vgrid import VGrid
 from regional_mom6.topo import Topo
 from regional_mom6.chl import interpolate_and_fill_seawifs
+from regional_mom6 import runoff as rof
 from regional_mom6.segment import Segment
 from regional_mom6.utils import (
     rotate,
@@ -1718,6 +1719,68 @@ class experiment:
             self.mom_input_dir / "bathymetry.nc",
         )
         return self.m6f_bathymetry.gen_topo_ds()
+
+    def setup_runoff(
+        self,
+        discharge: xr.DataArray,
+        field: str = "runoff",
+        max_distance_km: float | None = None,
+        spread_radius_km: float | None = None,
+        max_cells: int | None = None,
+    ) -> Path:
+        """
+        Put runoff or land-ice discharge given at points onto the ocean cells of the grid and
+        write it to ``<field>.nc`` in the input directory, for FMS's ``data_override``.
+
+        Each point (a river mouth, a glacier flux gate) inside the grid lands on the nearest
+        ocean cell, however far inland, and can be spread over the ocean cells around it;
+        points outside the grid are dropped. Mass is conserved. The records in
+        ``date_range`` plus one either side are written, with their own times.
+
+        Arguments:
+            discharge (xr.DataArray): Discharge in kg/s with dimensions (time, point) and
+                coordinates ``lon`` and ``lat`` along ``point``. For Greenland's solid ice
+                discharge use ``regional_mom6.runoff.geus_solid_discharge``.
+            field (str): ``"runoff"`` (liquid) or ``"calving"`` (solid: takes the latent heat
+                of melting from the ocean). Also the name of the file and variable.
+            max_distance_km (Optional[float]): Drop points farther than this from the ocean.
+                Default: no limit; points outside the grid are always dropped.
+            spread_radius_km (Optional[float]): Spread each point over the ocean cells within
+                this distance of the cell it lands on. Default: one cell.
+            max_cells (Optional[int]): Spread each point over at most this many cells.
+
+        Returns:
+            The path of the file written. The matching ``data_table`` line is
+            ``"ICE", "<field>", "<field>", "./INPUT/<field>.nc", "none", 1.0``.
+        """
+        if field not in ("runoff", "calving"):
+            raise ValueError(f"field must be 'runoff' or 'calving', not {field!r}")
+        if discharge.attrs.get("units") not in ("kg s-1", "kg/s"):
+            raise ValueError(
+                f"discharge must be in kg s-1, not {discharge.attrs.get('units')}"
+            )
+
+        self.hgrid  # ensures `m6f_hgrid` is populated (from disk if needed)
+        self.bathymetry  # ensures `m6f_bathymetry` is populated (from disk if needed)
+        grid, mask = self.m6f_hgrid, self.m6f_bathymetry.tmask
+        discharge = rof.select_times(discharge, *self.date_range[:2])
+        flux = rof.route_discharge(
+            discharge,
+            grid.tlon.values,
+            grid.tlat.values,
+            grid.tarea.values,
+            mask.values,
+            max_distance_km=max_distance_km,
+            spread_radius_km=spread_radius_km,
+            max_cells=max_cells,
+        )
+        path = self.mom_input_dir / f"{field}.nc"
+        long_name = {
+            "runoff": "liquid runoff",
+            "calving": "solid discharge (frozen runoff)",
+        }[field]
+        rof.write_flux(flux, grid.tlon.values, grid.tlat.values, path, field, long_name)
+        return path
 
     def setup_chl(self, processed_seawifs_path, output_path=None):
         """
