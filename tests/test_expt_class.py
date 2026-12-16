@@ -685,3 +685,73 @@ def test_setup_generic_writes_correct_obc_position_strings(tmp_path):
         assert value.startswith(
             expected_prefix[seg]
         ), f"{seg} position string {value!r} does not match legacy convention"
+
+
+def _daily_boundary_files(tmp_path):
+    """Two daily files covering the domain [-5, 5] x [0, 10], time in hours since 1950."""
+    lon = np.linspace(-7, 7, 15)
+    lat = np.linspace(-2, 12, 15)
+    depth = np.linspace(0, 1000, 4)
+    files = []
+    for i, hours in enumerate([403212.0, 403236.0]):  # 1996-01-01 and -02, 12:00
+        s4 = (1, depth.size, lat.size, lon.size)
+        ds = xr.Dataset(
+            {
+                "temp": (("time", "depth", "lat", "lon"), np.full(s4, 10.0 + i)),
+                "salt": (("time", "depth", "lat", "lon"), np.full(s4, 35.0)),
+                "u": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+                "v": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+                "eta": (("time", "lat", "lon"), np.zeros(s4[:1] + s4[2:])),
+            },
+            coords={"time": [hours], "depth": depth, "lat": lat, "lon": lon},
+        )
+        ds.time.attrs = {"units": "hours since 1950-01-01"}
+        files.append(tmp_path / f"day{i}.nc")
+        ds.to_netcdf(files[-1])
+    return files
+
+
+@pytest.mark.parametrize("source_kind", ["list", "glob", "dataset"])
+def test_setup_ocean_state_boundaries_one_source_keeps_times(tmp_path, source_kind):
+    """One source for all boundaries (list of files, glob, or Dataset), with the
+    source's own times kept via time_units."""
+    files = _daily_boundary_files(tmp_path)
+    source = {
+        "list": files,
+        "glob": str(tmp_path / "day*.nc"),
+        "dataset": xr.open_mfdataset(files, decode_times=False),
+    }[source_kind]
+    expt = experiment(
+        longitude_extent=[-5, 5],
+        latitude_extent=[0, 10],
+        date_range=["1996-01-01 00:00:00", "1996-01-03 00:00:00"],
+        resolution=0.5,
+        number_vertical_layers=5,
+        layer_thickness_ratio=1,
+        depth=1000,
+        mom_run_dir=tmp_path / "rundir",
+        mom_input_dir=tmp_path / "inputdir",
+        fre_tools_dir="toolpath",
+        hgrid_type="even_spacing",
+        boundaries=["east", "west"],
+    )
+    varnames = {
+        "xh": "lon",
+        "yh": "lat",
+        "time": "time",
+        "eta": "eta",
+        "zl": "depth",
+        "u": "u",
+        "v": "v",
+        "tracers": {"temp": "temp", "salt": "salt"},
+    }
+    expt.setup_ocean_state_boundaries(
+        source, varnames, time_units="hours since 1950-01-01"
+    )
+    for seg in ["001", "002"]:
+        out = xr.open_dataset(
+            expt.mom_input_dir / f"forcing_obc_segment_{seg}.nc", decode_times=False
+        )
+        np.testing.assert_array_equal(out.time.values, [403212.0, 403236.0])
+        assert out.time.attrs["units"] == "hours since 1950-01-01"
+        np.testing.assert_allclose(out[f"temp_segment_{seg}"].isel(time=1), 11.0)

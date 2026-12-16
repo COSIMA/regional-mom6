@@ -717,7 +717,7 @@ class Segment:
 
     def regrid_velocity_tracers(
         self,
-        infile,
+        infile: str | Path | list[str | Path] | xr.Dataset,
         varnames: dict,
         outfolder,
         startdate,
@@ -734,7 +734,9 @@ class Segment:
         Cut out and interpolate the velocities and tracers onto this segment.
 
         Arguments:
-            infile (Union[str, Path]): Path to the raw, unprocessed segment forcing file.
+            infile (Union[str, Path, list, xarray.Dataset]): The raw, unprocessed segment
+                forcing: a file, a glob pattern, a list of files, or an ``xarray.Dataset``
+                (opened with ``decode_times=False`` if ``time_units`` contains "since").
             varnames (Dict[str, str]): Mapping between the variable/dimension names and
                 standard naming convention of this pipeline, e.g., ``{"xh": "longitude",
                 "yh": "latitude", "salt": "salinity", ...}``. Key "tracers" points to a
@@ -772,7 +774,10 @@ class Segment:
         outfolder = Path(outfolder)
         (outfolder / "weights").mkdir(exist_ok=True)
 
-        rawseg = xr.open_mfdataset(infile, decode_times=False, engine="netcdf4")
+        if isinstance(infile, xr.Dataset):
+            rawseg = infile
+        else:
+            rawseg = xr.open_mfdataset(infile, decode_times=False, engine="netcdf4")
 
         # Convert z coordinates to meters if pint-enabled
         if type(reprocessed_var_map["depth_coord"]) != list:

@@ -1379,21 +1379,26 @@ class experiment:
 
     def setup_ocean_state_boundaries(
         self,
-        raw_boundaries_path,
+        raw_boundaries_path: str | Path | list[str | Path] | xr.Dataset,
         varnames,
         bgc_tracer_names: dict = None,
         arakawa_grid="A",
         bathymetry_path=None,
         regridding_method=None,
         fill_method=None,
+        time_units: str = "days",
     ):
         """
         A wrapper for :func:`~setup_single_boundary`. Given a list of up to four cardinal directions,
-        it creates a boundary forcing file for each one. Ensure that the raw boundaries are all saved
-        in the same directory, and that they are named using the format ``east_unprocessed.nc``.
+        it creates a boundary forcing file for each one. The raw data is either one file per
+        boundary in a directory, named in the format ``east_unprocessed.nc``, or one source
+        for all boundaries.
 
         Arguments:
-            raw_boundaries_path (str): Path to the directory containing the raw boundary forcing files.
+            raw_boundaries_path (str, Path, list or xarray.Dataset): A directory containing
+                ``<orientation>_unprocessed.nc`` for each boundary; or the raw data for all
+                boundaries: a file, a glob pattern, a list of files (e.g. one per day), or
+                an ``xarray.Dataset``.
             varnames (Dict[str, str]): Mapping from MOM6 variable/coordinate names to the name in the
                 input dataset.
             bgc_tracer_names (Dict[str, str]): Specify the BGC tracer names to the name in the
@@ -1406,6 +1411,10 @@ class experiment:
                 boundary condition is not masked.
             regridding_method (Optional[str]): The type of regridding method to use. Defaults to self.regridding_method
             fill_method (Function): Fill method to use throughout the function. Default is ``self.fill_method``
+            time_units (str): Passed to :meth:`Segment.regrid_velocity_tracers`. Default
+                ``"days"``: output times are 0, 1, 2, ... days from the start date, i.e. the
+                source is assumed to be daily from the start date. Units with "since" (e.g.
+                ``"hours since 1950-01-01"``, those of the source's time) keep the source's times.
         """
         if regridding_method is None:
             regridding_method = self.regridding_method
@@ -1442,9 +1451,17 @@ class experiment:
             all_varnames[key] = {**physical_varnames[key], **bgc_tracer_names}
 
         # Now iterate through our four boundaries
+        one_source = not (
+            isinstance(raw_boundaries_path, (str, Path))
+            and Path(raw_boundaries_path).is_dir()
+        )
         for orientation in self.boundaries:
             self.setup_single_boundary(
-                Path(raw_boundaries_path / (orientation + "_unprocessed.nc")),
+                (
+                    raw_boundaries_path
+                    if one_source
+                    else Path(raw_boundaries_path) / f"{orientation}_unprocessed.nc"
+                ),
                 all_varnames,
                 orientation,  # The cardinal direction of the boundary
                 self.find_MOM6_rectangular_orientation(
@@ -1454,6 +1471,7 @@ class experiment:
                 bathymetry_path=bathymetry_path,
                 regridding_method=regridding_method,
                 fill_method=fill_method,
+                time_units=time_units,
             )
 
         # Scrape the bgc var names into their own files for the boundary conditions (required for generic tracers at the moment, Apr 2026)
@@ -1495,7 +1513,7 @@ class experiment:
 
     def setup_single_boundary(
         self,
-        path_to_bc,
+        path_to_bc: str | Path | list[str | Path] | xr.Dataset,
         varnames,
         orientation,
         segment_number,
@@ -1503,15 +1521,16 @@ class experiment:
         bathymetry_path=None,
         regridding_method=None,
         fill_method=None,
+        time_units: str = "days",
     ):
         """
         Set up a boundary forcing file for a given ``orientation``.
 
         Arguments:
-            path_to_bc (str): Path to boundary forcing file. Ideally this should be a pre cut-out
-                netCDF file containing only the boundary region and 3 extra boundary points on either
-                side. Users can also provide a large dataset containing their entire domain but this
-                will be slower.
+            path_to_bc (str, Path, list or xarray.Dataset): The raw boundary data: a file, a glob
+                pattern, a list of files, or an ``xarray.Dataset``. Ideally cut out to the boundary
+                region and 3 extra boundary points on either side. Users can also provide a large
+                dataset containing their entire domain but this will be slower.
             varnames (Dict[str, str]): Mapping from MOM6 variable/coordinate names to the name in the
                 input dataset.
             orientation (str): Orientation of boundary forcing file, i.e., ``'east'``, ``'west'``,
@@ -1524,6 +1543,8 @@ class experiment:
                 the boundary condition is not masked.
             regridding_method (Optional[str]): The type of regridding method to use. Defaults to self.regridding_method
             fill_method (Function): Fill method to use throughout the function. Default is ``rgd.fill_missing_data``
+            time_units (str): Passed to :meth:`Segment.regrid_velocity_tracers`, see
+                :meth:`setup_ocean_state_boundaries`. Default ``"days"``.
 
         """
         if regridding_method is None:
@@ -1534,7 +1555,10 @@ class experiment:
         print(
             "Processing {} boundary velocity & tracers...".format(orientation), end=""
         )
-        if not Path(path_to_bc).exists():
+        single_file = isinstance(path_to_bc, (str, Path)) and not any(
+            c in str(path_to_bc) for c in "*?["
+        )
+        if single_file and not Path(path_to_bc).exists():
             raise FileNotFoundError(
                 f"Boundary file not found at {path_to_bc}. Please ensure that the files are named in the format `east_unprocessed.nc`."
             )
@@ -1548,6 +1572,7 @@ class experiment:
             arakawa_grid=arakawa_grid,
             regridding_method=regridding_method,
             fill_method=fill_method,
+            time_units=time_units,
             repeat_year_forcing=self.repeat_year_forcing,
         )
 
