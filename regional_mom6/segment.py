@@ -729,6 +729,7 @@ class Segment:
         regridders=None,
         repeat_year_forcing=False,
         ignore_degenerate=False,
+        subset_margin: float | None = None,
     ):
         """
         Cut out and interpolate the velocities and tracers onto this segment.
@@ -759,6 +760,12 @@ class Segment:
             repeat_year_forcing (Optional[bool]): When ``True`` the experiment runs
                 with repeat-year forcing. When ``False`` (default) inter-annual
                 forcing is used.
+            subset_margin (float, optional): If given, only source points within this
+                many degrees of the segment's longitude and latitude range are used
+                (selected by index, dateline-aware; see
+                ``rgd.subset_around_points``). Saves reading and regridding a large
+                source; must cover the source cells next to the segment, e.g. a few
+                source grid steps. Default ``None``: the whole source.
             ignore_degenerate (bool): Passed through to regridder construction --
                 skip degenerate source cells instead of raising. Default ``False``.
                 Needed for source datasets with duplicate/collapsed cells near the
@@ -781,6 +788,22 @@ class Segment:
             dc_list = reprocessed_var_map["depth_coord"]
         for dc in dc_list:
             rawseg[dc] = try_pint_convert(rawseg[dc], "m", dc)
+
+        if subset_margin is not None:
+            rawseg = rgd.subset_around_points(
+                rawseg,
+                [
+                    reprocessed_var_map[k]
+                    for k in ("tracer_x_coord", "u_x_coord", "v_x_coord")
+                ],
+                [
+                    reprocessed_var_map[k]
+                    for k in ("tracer_y_coord", "u_y_coord", "v_y_coord")
+                ],
+                self.lon.values,
+                self.lat.values,
+                subset_margin,
+            )
 
         if regridders is None:
             regridders = rgd.create_vt_regridders(

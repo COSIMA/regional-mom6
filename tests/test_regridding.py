@@ -199,3 +199,101 @@ def test_mask_dataset_no_dilation():
     assert ds["temp"].values[0, 1] == 20.0
     assert ds["temp"].values[0, 2] == 30.0
     assert ds["temp"].values[0, 4] == 50.0
+
+
+def _global_source(tmp_path):
+    lon = np.arange(-180.0, 180.0, 5.0)
+    lat = np.arange(-20.0, 21.0, 5.0)
+    depth = np.array([0.0, 1.0])
+    s4 = (1, 2, lat.size, lon.size)
+    lon2, lat2 = np.meshgrid(lon, lat)
+    smooth = np.broadcast_to(lat2 + 10 * np.cos(np.radians(lon2)), s4).copy()
+    ds = xr.Dataset(
+        {
+            "temp": (("time", "depth", "lat", "lon"), smooth),
+            "salt": (("time", "depth", "lat", "lon"), np.full(s4, 35.0)),
+            "u": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+            "v": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+            "eta": (("time", "lat", "lon"), np.zeros((1, lat.size, lon.size))),
+        },
+        coords={"time": [0.0], "depth": depth, "lat": lat, "lon": lon},
+    )
+    ds.time.attrs = {"units": "days"}
+    path = tmp_path / "raw.nc"
+    ds.to_netcdf(path)
+    return ds, path
+
+
+def test_subset_around_points(tmp_path):
+    ds, _ = _global_source(tmp_path)
+    sub = rgd.subset_around_points(ds, ["lon"], ["lat"], [10.0, 20.0], [0.0, 5.0], 5.0)
+    np.testing.assert_array_equal(sub.lon.values, np.arange(5.0, 26.0, 5.0))
+    np.testing.assert_array_equal(sub.lat.values, np.arange(-5.0, 11.0, 5.0))
+    # points on both sides of the dateline: one box, in 0..360, increasing
+    sub = rgd.subset_around_points(ds, ["lon"], ["lat"], [175.0, -175.0], [0.0], 5.0)
+    np.testing.assert_array_equal(sub.lon.values, np.arange(170.0, 191.0, 5.0))
+    np.testing.assert_array_equal(
+        sub.temp.isel(lon=-1).values, ds.temp.sel(lon=-170.0).sel(lat=sub.lat).values
+    )
+
+
+def _segment(lon, lat):
+    seg = "segment_099"
+    return Segment(
+        lon=xr.DataArray(lon, dims=[f"ny_{seg}"]),
+        lat=xr.DataArray(lat, dims=[f"ny_{seg}"]),
+        angle=xr.DataArray(np.zeros(len(lon)), dims=[f"ny_{seg}"]),
+        segment_name=seg,
+        parallel="ny",
+        perpendicular="nx",
+        axis_to_expand=3,
+        mask=None,
+    )
+
+
+_VARNAMES = {
+    "xh": "lon",
+    "yh": "lat",
+    "time": "time",
+    "eta": "eta",
+    "zl": "depth",
+    "u": "u",
+    "v": "v",
+    "tracers": {"temp": "temp", "salt": "salt"},
+}
+
+
+def test_regrid_velocity_tracers_subset_gives_same_result(tmp_path):
+    _, path = _global_source(tmp_path)
+    out = {}
+    for margin in [None, 10.0]:
+        folder = tmp_path / f"out_{margin}"
+        folder.mkdir()
+        out[margin], _ = _segment(
+            [12.0, 13.0, 14.0], [1.0, 3.0, 7.0]
+        ).regrid_velocity_tracers(
+            path, _VARNAMES, folder, "2003-01-01 00:00:00", subset_margin=margin
+        )
+    xr.testing.assert_allclose(out[None], out[10.0])
+
+
+def test_regrid_velocity_tracers_subset_across_dateline(tmp_path):
+    """A segment across the dateline is interpolated from one box spanning it."""
+    _, path = _global_source(tmp_path)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out, _ = _segment([177.5, -177.5], [2.5, 2.5]).regrid_velocity_tracers(
+        path, _VARNAMES, folder, "2003-01-01 00:00:00", subset_margin=10.0
+    )
+    # bilinear between 175, 180 (= -180) and -175 degrees, lat 0 and 5
+    expected = 2.5 + 10 * np.array(
+        [
+            0.5 * (np.cos(np.radians(175.0)) + np.cos(np.radians(180.0))),
+            0.5 * (np.cos(np.radians(180.0)) + np.cos(np.radians(-175.0))),
+        ]
+    )
+    np.testing.assert_allclose(
+        out["temp_segment_099"].isel(time=0, nz_segment_099_temp=0, nx_segment_099=0),
+        expected,
+        rtol=1e-3,
+    )
