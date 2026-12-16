@@ -26,6 +26,7 @@ import xarray as xr
 from pathlib import Path
 import dask.array as da
 import numpy as np
+from numpy.typing import ArrayLike
 import netCDF4
 import logging
 from os.path import isfile
@@ -106,7 +107,7 @@ def create_regridder(
     outfile: Path = None,
     method: str = "bilinear",
     locstream_out: bool = True,
-    periodic: bool = False,
+    periodic: bool | None = None,
     reuse_weights: bool = False,
     ignore_degenerate: bool = False,
 ) -> xe.Regridder:
@@ -128,7 +129,10 @@ def create_regridder(
     locstream_out : bool, optional
         Whether to output the locstream; default: ``True``
     periodic : bool, optional
-        Whether the grid is periodic; default: ``False``
+        Whether the source grid is periodic in longitude, so that target points between
+        its last and first longitude are interpolated across. Default ``None``: periodic
+        if the source's ``lon`` covers all longitudes (see :func:`is_global_longitude`),
+        so a global source such as GLORYS leaves no gap at the dateline.
     reuse_weights : bool, optional
         If ``True`` and ``outfile`` exists on disk, load weights instead of
         recomputing them. Default ``False`` — always recompute so that stale
@@ -151,6 +155,10 @@ def create_regridder(
         The regridding object
     """
     regridding_logger.debug("Creating Regridder")
+    if periodic is None:
+        periodic = "lon" in forcing_variables.coords and is_global_longitude(
+            forcing_variables["lon"]
+        )
 
     if reuse_weights and bool(outfile) and isfile(outfile):
         regridding_logger.warning(
@@ -169,6 +177,28 @@ def create_regridder(
     )
 
     return regridder
+
+
+def is_global_longitude(lon: ArrayLike) -> bool:
+    """
+    Whether a 1-D longitude coordinate covers all longitudes, e.g. -180 to 179.92.
+
+    True if ``lon`` is 1-D and increasing, and its span plus one grid step is 360 degrees
+    (within half a step): one more step after the last longitude reaches the first again.
+    False otherwise, e.g. for a regional subset, for a longitude that already repeats its
+    first value at +360, or for 2-D longitudes.
+
+    Arguments:
+        lon (ArrayLike): The longitude coordinate (degrees).
+
+    Returns:
+        bool: Whether a regridder should treat the source as periodic in longitude.
+    """
+    lon = np.asarray(lon, dtype=float)
+    if lon.ndim != 1 or lon.size < 2 or not np.all(np.diff(lon) > 0):
+        return False
+    step = float(np.median(np.diff(lon)))
+    return abs(float(lon[-1] - lon[0]) + step - 360.0) <= 0.5 * step
 
 
 def fill_missing_data(ds: xr.Dataset, dim: str = "all"):
