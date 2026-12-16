@@ -633,6 +633,28 @@ def test_get_segment_reuses_cached_segment(tmp_path, monkeypatch):
     assert segment_north is not segment_first
 
 
+def test_get_segment_raises_on_unusable_bathymetry(tmp_path):
+    """A bathymetry_path that cannot be read must raise, not silently build an
+    unmasked Segment."""
+    expt = experiment.create_empty(
+        expt_name="bad_bathy_test",
+        mom_input_dir=tmp_path,
+        mom_run_dir=tmp_path,
+    )
+    expt.longitude_extent = (-5, 5)
+    expt.latitude_extent = (0, 10)
+    expt.hgrid_type = "even_spacing"
+    expt.resolution = 0.1
+    expt._make_hgrid()
+
+    bad_bathymetry = tmp_path / "bathymetry.nc"
+    xr.Dataset({"not_depth": (("ny", "nx"), np.ones((3, 3)))}).to_netcdf(bad_bathymetry)
+
+    with pytest.raises(ValueError, match="land mask for the east boundary"):
+        expt._get_segment("east", bathymetry_path=bad_bathymetry)
+    assert "east" not in expt.segments
+
+
 def test_setup_generic_writes_correct_obc_position_strings(tmp_path):
     """setup_generic's OBC_SEGMENT_00N position strings should come from
     Segment.mom6_obc_position_string, matching the values the old hardcoded

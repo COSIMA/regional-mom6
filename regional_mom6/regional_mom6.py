@@ -816,16 +816,21 @@ class experiment:
 
         topo = None
         if bathymetry_path is not None:
+            # A bathymetry that was asked for but cannot be used is an error: without it
+            # the boundaries would be written unmasked.
+            self.hgrid  # ensures `m6f_hgrid` is populated (from disk if needed)
             try:
-                self.hgrid  # ensures `m6f_hgrid` is populated (from disk if needed)
                 topo = Topo.from_topo_file(
                     self.m6f_hgrid,
                     bathymetry_path,
                     min_depth=self.minimum_depth,
                     git=False,
                 )
-            except Exception:
-                topo = None
+            except Exception as e:
+                raise ValueError(
+                    f"Could not build the land mask for the {orientation} boundary from "
+                    f"bathymetry_path={bathymetry_path}: {e}"
+                ) from e
 
         segment_name = "segment_{:03d}".format(
             self.find_MOM6_rectangular_orientation(orientation)
