@@ -946,6 +946,15 @@ class experiment:
                 f"Initial condition file not found at {raw_ic_path}. Please ensure that the files are named in the format `ic_unprocessed.nc`."
             )
         ic_raw = xr.open_dataset(raw_ic_path)
+        # Close the gap between the last and first longitude of a global source
+        ic_raw = rgd.wrap_global_longitude(
+            ic_raw,
+            [
+                reprocessed_var_map["tracer_x_coord"],
+                reprocessed_var_map["u_x_coord"],
+                reprocessed_var_map["v_x_coord"],
+            ],
+        )
 
         # There is a case where MARBL tracers have multiple zdims, this is not supported for initial conditions:
         if type(reprocessed_var_map["depth_coord"]) == list:

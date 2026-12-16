@@ -782,6 +782,16 @@ class Segment:
         for dc in dc_list:
             rawseg[dc] = try_pint_convert(rawseg[dc], "m", dc)
 
+        # Close the gap between the last and first longitude of a global source
+        rawseg = rgd.wrap_global_longitude(
+            rawseg,
+            [
+                reprocessed_var_map["tracer_x_coord"],
+                reprocessed_var_map["u_x_coord"],
+                reprocessed_var_map["v_x_coord"],
+            ],
+        )
+
         if regridders is None:
             regridders = rgd.create_vt_regridders(
                 reprocessed_var_map,

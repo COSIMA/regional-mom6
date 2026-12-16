@@ -199,3 +199,69 @@ def test_mask_dataset_no_dilation():
     assert ds["temp"].values[0, 1] == 20.0
     assert ds["temp"].values[0, 2] == 30.0
     assert ds["temp"].values[0, 4] == 50.0
+
+
+def test_wrap_global_longitude():
+    lon = np.arange(-180.0, 180.0, 10.0)  # global: -180 ... 170
+    ds = xr.Dataset(
+        {"t": (("lat", "lon"), np.tile(lon, (2, 1)))},
+        coords={"lat": [0.0, 1.0], "lon": lon},
+    )
+    wrapped = rgd.wrap_global_longitude(ds, ["lon"])
+    assert wrapped.lon.values[-1] == 180.0
+    assert (wrapped.t.isel(lon=-1).values == -180.0).all()  # data of the first column
+
+    regional = ds.isel(lon=slice(0, 10))  # not global: unchanged
+    assert rgd.wrap_global_longitude(regional, ["lon"]).sizes["lon"] == 10
+
+
+def test_regrid_velocity_tracers_across_dateline(tmp_path):
+    """Segment points between a global source's last and first longitude get values
+    interpolated across the dateline (they used to get none)."""
+    lon = np.arange(-180.0, 180.0, 10.0)  # last column at 170
+    lat = np.array([0.0, 10.0])
+    depth = np.array([0.0, 1.0])
+    s4 = (1, 2, 2, lon.size)
+    salt = np.broadcast_to(np.abs(lon), s4).copy()  # 180 at -180, 170 at 170
+    ds = xr.Dataset(
+        {
+            "temp": (("time", "depth", "lat", "lon"), np.full(s4, 10.0)),
+            "salt": (("time", "depth", "lat", "lon"), salt),
+            "u": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+            "v": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+            "eta": (("time", "lat", "lon"), np.zeros((1, 2, lon.size))),
+        },
+        coords={"time": [0.0], "depth": depth, "lat": lat, "lon": lon},
+    )
+    ds.time.attrs = {"units": "days"}
+    infile = tmp_path / "raw.nc"
+    ds.to_netcdf(infile)
+    outfolder = tmp_path / "inputdir"
+    outfolder.mkdir()
+
+    seg = "segment_099"
+    segment = Segment(
+        lon=xr.DataArray([175.0, 175.0], dims=[f"ny_{seg}"]),
+        lat=xr.DataArray([2.0, 8.0], dims=[f"ny_{seg}"]),
+        angle=xr.DataArray([0.0, 0.0], dims=[f"ny_{seg}"]),
+        segment_name=seg,
+        parallel="ny",
+        perpendicular="nx",
+        axis_to_expand=3,
+        mask=None,
+    )
+    varnames = {
+        "xh": "lon",
+        "yh": "lat",
+        "time": "time",
+        "eta": "eta",
+        "zl": "depth",
+        "u": "u",
+        "v": "v",
+        "tracers": {"temp": "temp", "salt": "salt"},
+    }
+    out, _ = segment.regrid_velocity_tracers(
+        infile, varnames, outfolder, "2003-01-01 00:00:00", arakawa_grid="A"
+    )
+    # halfway between 170 (salt 170) and 180 = -180 (salt 180)
+    np.testing.assert_allclose(out[f"salt_{seg}"].values, 175.0, rtol=1e-6)

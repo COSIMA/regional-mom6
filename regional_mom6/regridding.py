@@ -23,6 +23,7 @@ Steps:
 
 import xesmf as xe
 import xarray as xr
+from collections.abc import Iterable
 from pathlib import Path
 import dask.array as da
 import numpy as np
@@ -169,6 +170,44 @@ def create_regridder(
     )
 
     return regridder
+
+
+def wrap_global_longitude(ds: xr.Dataset, lon_names: Iterable[str]) -> xr.Dataset:
+    """
+    Append the first longitude column at +360 degrees for each global 1-D longitude.
+
+    The regridders are not periodic, so for a source covering all longitudes (e.g.
+    -180 to 179.92) target points between its last and first longitude would get no
+    value. With the first column repeated at +360 they lie inside the source grid.
+    A longitude counts as global if it is 1-D, increasing, and its span plus one grid
+    step is 360 degrees (within half a step). Others are left alone.
+
+    Arguments:
+        ds (xr.Dataset): The source dataset.
+        lon_names (Iterable[str]): Names of the longitude dimensions to check.
+
+    Returns:
+        xr.Dataset: ``ds``, with the extra column on each global longitude.
+    """
+    for name in dict.fromkeys(lon_names):  # unique, in order
+        if name not in ds.dims or name not in ds.coords or ds[name].ndim != 1:
+            continue
+        lon = ds[name].values
+        if lon.size < 2 or not np.all(np.diff(lon) > 0):
+            continue
+        step = float(np.median(np.diff(lon)))
+        if abs(float(lon[-1] - lon[0]) + step - 360.0) > 0.5 * step:
+            continue
+        first = ds.isel({name: [0]})
+        first = first.assign_coords({name: first[name] + 360.0})
+        ds = xr.concat(
+            [ds, first],
+            dim=name,
+            data_vars="minimal",
+            coords="minimal",
+            compat="override",
+        )
+    return ds
 
 
 def fill_missing_data(ds: xr.Dataset, dim: str = "all"):
