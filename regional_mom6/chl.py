@@ -29,7 +29,10 @@ def interpolate_and_fill_seawifs(
     ----------
     grid : Grid
         Model grid object containing tracer longitude and latitude arrays (`grid.tlon`, `grid.tlat`)
-        and other grid arrays (`grid.qlon`, `grid.qlat`, `grid.nx`, `grid.ny`).
+        and other grid arrays (`grid.qlon`, `grid.qlat`, `grid.nx`, `grid.ny`). Rectangular or
+        curvilinear: for a curvilinear grid, the output's LON and LAT axes are grid indices
+        (MOM6 reads the field on its own grid, so only their sizes matter) and the geographic
+        coordinates are the 2-D coordinates geolon and geolat.
     topo : Topo
         Topography object containing the ocean mask (`topo.tmask`).
     processed_seawifs_path : Path or str
@@ -50,9 +53,7 @@ def interpolate_and_fill_seawifs(
     if grid.name is None:
         grid.name = "UnknownGridName"
 
-    assert (
-        grid.is_rectangular()
-    ), "This function currently only supports rectangular grids."
+    rectangular = grid.is_rectangular()
     ocn_mask = topo.tmask
     ocn_nj, ocn_ni = ocn_mask.shape
     src_nc = xr.open_dataset(processed_seawifs_path)
@@ -80,10 +81,16 @@ def interpolate_and_fill_seawifs(
 
     # Generate empty dataset to fill for chlorophyll
     fill_value = np.float32(-1.0e34)
+    if rectangular:
+        lon = grid.tlon[int(grid.ny / 2), :].values
+        lat = grid.tlat[:, int(grid.nx / 2)].values
+    else:
+        lon = np.arange(grid.nx, dtype=np.float64)
+        lat = np.arange(grid.ny, dtype=np.float64)
     chla = gen_chl_empty_dataset(
         output_path,
-        grid.tlon[int(grid.ny / 2), :].values,
-        grid.tlat[:, int(grid.nx / 2)].values,
+        lon,
+        lat,
         fill_value,
         calendar=calendar,
     )
@@ -113,7 +120,10 @@ def interpolate_and_fill_seawifs(
             regridding_method="bilinear",
             regridder=regridder,
         )
-        q_int = q_sub["chlor_a"].mean(dim=["ny_sub", "nx_sub"]).values
+        # xESMF returns 0 at sub-points outside the source (beyond its last latitude, or
+        # across its longitude seam): leave them out of the mean, as chlor_a is never 0
+        q_sub = q_sub["chlor_a"]
+        q_int = q_sub.where(q_sub != 0).mean(dim=["ny_sub", "nx_sub"]).values
 
         # Fill any missing data
         q = q_int * ocn_mask
@@ -135,8 +145,24 @@ def interpolate_and_fill_seawifs(
 
     # Assign variable data
     chla["CHL_A"].data[:] = chlor_a
-    chla["LON"] = grid.tlon[0, :]
-    chla["LAT"] = grid.tlat[:, 0]
+    if rectangular:
+        chla["LON"] = grid.tlon[0, :]
+        chla["LAT"] = grid.tlat[:, 0]
+    else:
+        chla["LON"].attrs = {"long_name": "i index of the model grid", "axis": "X"}
+        chla["LAT"].attrs = {"long_name": "j index of the model grid", "axis": "Y"}
+        chla = chla.assign_coords(
+            geolon=(
+                ("LAT", "LON"),
+                grid.tlon.values,
+                {"long_name": "Longitude of cell centres", "units": "degrees_east"},
+            ),
+            geolat=(
+                ("LAT", "LON"),
+                grid.tlat.values,
+                {"long_name": "Latitude of cell centres", "units": "degrees_north"},
+            ),
+        )
 
     # Write to NetCDF
     chla.to_netcdf(

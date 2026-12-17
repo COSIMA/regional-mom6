@@ -155,6 +155,51 @@ def test_setup_chl(simple_experiment, small_seawifs_path):
     assert np.all(chl_a.values < 100.0)
 
 
+def test_interpolate_and_fill_seawifs_curvilinear_grid(tmp_path, small_seawifs_path):
+    """A curvilinear grid around the North Pole: index axes, 2-D geolon/geolat, and the
+    values of the source field."""
+    from mom6_forge.grid import Grid
+
+    grid = Grid.from_projection(
+        "+proj=stere +lat_0=90 +lat_ts=90 +lon_0=-40 +R=6371000 +units=m",
+        -1000e3,
+        1000e3,
+        -800e3,
+        800e3,
+        resolution_m=100e3,
+        name="polar",
+    )
+    assert not grid.is_rectangular()
+    topo = Topo(grid, min_depth=10.0, git=False)
+    topo.set_flat(1000.0)
+
+    chl_ds = interpolate_and_fill_seawifs(
+        grid, topo, small_seawifs_path, output_path=tmp_path / "chl.nc"
+    )
+
+    chl_a = chl_ds["CHL_A"]
+    assert chl_a.shape == (12, grid.ny, grid.nx)
+    np.testing.assert_array_equal(chl_ds.LON, np.arange(grid.nx))
+    np.testing.assert_array_equal(chl_ds.LAT, np.arange(grid.ny))
+    np.testing.assert_array_equal(chl_ds.geolon, grid.tlon)
+    np.testing.assert_array_equal(chl_ds.geolat, grid.tlat)
+
+    # The source field at the cell centres (5 deg source: a loose tolerance)
+    lat, lon = np.radians(grid.tlat.values), np.radians(grid.tlon.values)
+    month = np.arange(12)[:, None, None]
+    expected = (
+        0.2
+        + 0.05 * np.cos(lat)
+        + 0.01 * np.cos(lon)
+        + 0.01 * np.sin(2 * np.pi * month / 12)
+    )
+    np.testing.assert_allclose(chl_a.values, expected, atol=0.01)
+
+    written = xr.open_dataset(tmp_path / "chl.nc")
+    assert written.LON.attrs["axis"] == "X" and written.LAT.attrs["axis"] == "Y"
+    assert set(written.CHL_A.encoding["coordinates"].split()) == {"geolon", "geolat"}
+
+
 @pytest.mark.parametrize(
     "calendar, expected_attr",
     [
