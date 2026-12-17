@@ -446,7 +446,7 @@ class experiment:
                 float(self.hgrid.y.max()),
             )
             # Write this grid to file ready to be used by the model
-            self.m6f_hgrid.write_supergrid(self.mom_input_dir / "hgrid.nc")
+            self.m6f_hgrid.write_supergrid_file(self.mom_input_dir / "hgrid.nc")
 
         elif hgrid_type == "from_file":
             # `self.hgrid` lazily reads `mom_input_dir/hgrid.nc` the first time it's
@@ -527,7 +527,7 @@ class experiment:
                     f"exists in {self.mom_input_dir} directory, or pass in a Grid "
                     "object via `hgrid_type`."
                 )
-            self.m6f_hgrid = Grid.from_supergrid(hgrid_path)
+            self.m6f_hgrid = Grid.from_supergrid_file(hgrid_path)
             self._validate_hgrid_rotation_angle(source=hgrid_path)
         return self.m6f_hgrid.supergrid.to_ds()
 
@@ -877,7 +877,7 @@ class experiment:
                 type="rectilinear_cartesian",  # m6b name for even_spacing
             )
 
-            return self.m6f_hgrid.write_supergrid(self.mom_input_dir / "hgrid.nc")
+            return self.m6f_hgrid.write_supergrid_file(self.mom_input_dir / "hgrid.nc")
 
     def _make_vgrid(self, thicknesses=None):
         """
@@ -1648,6 +1648,7 @@ class experiment:
         regridding_method=None,
         depth_method="xesmf",
         mask_method="dataset",
+        **kwargs,
     ):
         """
         Cut out and interpolate the chosen bathymetry and then fill inland lakes.
@@ -1679,6 +1680,10 @@ class experiment:
             mask_method (Optional[str]): Method used to distinguish ocean from land: ``'naturalearth'``,
                 ``'ocean_frac'``, ``'dataset'``, or ``'manual'`` (uses ``self.m6f_bathymetry.user_mask``, which must
                 already be set). Default: ``'dataset'``.
+            **kwargs: Passed on to mom6_forge's ``Topo.set_from_dataset``. For ``depth_method='stats'`` or
+                ``mask_method='ocean_frac'``: ``nx_sub`` and ``ny_sub``, the number of points per cell at which
+                the source is sampled (by default enough to match the source's resolution), and
+                ``mask_hmin``, the depth above which a point counts as ocean (default 0).
         """
 
         print(
@@ -1704,8 +1709,9 @@ class experiment:
             write_to_file=write_to_file,
             depth_method=depth_method,
             mask_method=mask_method,
+            **kwargs,
         )
-        self.m6f_bathymetry.write_topo(self.mom_input_dir / "bathymetry.nc")
+        self.m6f_bathymetry.write_topo_file(self.mom_input_dir / "bathymetry.nc")
         return self.m6f_bathymetry.gen_topo_ds()
 
     def tidy_bathymetry(
@@ -1714,7 +1720,7 @@ class experiment:
     ):
         if fill_channels:
             self.m6f_bathymetry.fill_inland_lakes_and_channels()
-        self.m6f_bathymetry.write_topo(
+        self.m6f_bathymetry.write_topo_file(
             self.mom_input_dir / "bathymetry.nc",
         )
         return self.m6f_bathymetry.gen_topo_ds()
@@ -2072,7 +2078,7 @@ class experiment:
         if self.m6f_bathymetry == None:
             self.bathymetry  # Silly workaround to ensure that the m6f object is initialised in
             # case we're just reading everything from disk rather than generating bathy
-        self.m6f_bathymetry.write_esmf_mesh(
+        self.m6f_bathymetry.write_esmf_mesh_file(
             self.mom_input_dir / "access-rom3-ESMFmesh.nc"
         )
         # Now modify to make a mask free version
