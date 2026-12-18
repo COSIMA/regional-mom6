@@ -187,6 +187,31 @@ def test_routing_records_where_points_go_and_plots(tmp_path):
     assert (tmp_path / "routing.png").stat().st_size > 0
 
 
+def test_plot_routing_across_the_dateline(tmp_path):
+    """Points on both sides of 180 degrees: the map is centred near 180, not 0, and no line
+    goes around the globe."""
+    pytest.importorskip("matplotlib")
+    lon, lat = np.meshgrid(np.arange(178.05, 182.0, 0.1), np.arange(65.05, 67.0, 0.1))
+    lon = (lon + 180) % 360 - 180  # -180..180, as many grids store it
+    area = (6371e3 * np.deg2rad(0.1)) ** 2 * np.cos(np.deg2rad(lat))
+    ocean = lat < 66.0
+    times = pd.date_range("2000-01-01", periods=1)
+    q = point_discharge([179.5, -179.5], [66.5, 66.5], [[1e6, 2e6]], times)
+    _, routing = rof.route_discharge(q, lon, lat, area, ocean)
+    assert (routing.status.values == 0).all()
+
+    ax = rof.plot_routing(routing, lon, lat, ocean)
+    ax.figure.savefig(tmp_path / "routing.png")
+
+    width = np.diff(ax.get_xlim())[0]
+    if hasattr(ax, "projection"):  # cartopy: metres; the points are 45 km apart
+        assert width < 200e3
+    else:  # degrees of longitude
+        assert width < 5
+    for segment in ax.collections[-2].get_segments():
+        assert np.abs(np.diff(segment[:, 0])) < width
+
+
 def test_glofas_river_mouths_takes_only_pits():
     lat = np.array([61.0, 60.95, 60.9])
     lon = np.array([0.0, 0.05, 0.1, 0.15])

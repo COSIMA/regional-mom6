@@ -381,11 +381,16 @@ def plot_routing(
     """Plot where each point goes: its position (circle, size by discharge), a line to the
     ocean cell it lands on (dot), and dropped points (crosses), over the coastline of the grid.
 
+    Everything is drawn in the map's own coordinates, so maps across the dateline or over a
+    pole (for example all Arctic rivers) come out right.
+
     Arguments:
         routing: The dataset written by ``experiment.setup_runoff`` (``<field>_routing.nc``)
             or returned by ``route_discharge``.
         lon, lat, ocean_mask: The grid (2-D), as for ``route_discharge``.
-        extent: (west, east, south, north) in degrees to zoom to. Default: all points.
+        extent: (west, east, south, north) in degrees to zoom to; ``west`` may be larger
+            than ``east`` for a box across the dateline. Default: all points that were
+            placed (dropped points are shown only where they fall inside that view).
         ax: Axes to draw on; with cartopy installed a cartopy ``GeoAxes``. Default: a new
             figure, in a stereographic projection centred on the points if cartopy is
             installed, else in longitude and latitude.
@@ -394,94 +399,120 @@ def plot_routing(
         The axes.
     """
     import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
 
     try:
         import cartopy.crs as ccrs
-
-        geo = {"transform": ccrs.PlateCarree()}
     except ImportError:
-        ccrs, geo = None, {}
+        ccrs = None
 
+    plon = np.asarray(routing["lon"].values, dtype=float)
+    plat = np.asarray(routing["lat"].values, dtype=float)
     on = routing["status"].values == 0
-    if extent is None:
-        x, y = routing["lon"].values, routing["lat"].values
-        extent = (x.min() - 1, x.max() + 1, max(y.min() - 1, -90), min(y.max() + 1, 90))
+    if extent is not None:
+        west, east, south, north = extent
+        span = (east - west) % 360 or 360
+        inside = ((plon - west) % 360 <= span) & (plat >= south) & (plat <= north)
+    else:
+        inside = on if on.any() else np.ones(plon.size, dtype=bool)
+    if not inside.any():
+        raise ValueError("No points inside the extent.")
+
+    ## Centre of the points: their mean direction from the Earth's centre
+    phi, lam = np.deg2rad(plat[inside]), np.deg2rad(plon[inside])
+    xyz = np.array(
+        [
+            (np.cos(phi) * np.cos(lam)).mean(),
+            (np.cos(phi) * np.sin(lam)).mean(),
+            np.sin(phi).mean(),
+        ]
+    )
+    lon0 = float(np.rad2deg(np.arctan2(xyz[1], xyz[0])))
+    lat0 = float(np.rad2deg(np.arctan2(xyz[2], np.hypot(xyz[0], xyz[1]))))
+
     if ax is None:
         if ccrs is not None:
             projection = ccrs.Stereographic(
-                central_longitude=float(np.mean(extent[:2])),
-                central_latitude=float(np.mean(extent[2:])),
+                central_longitude=lon0, central_latitude=lat0
             )
             ax = plt.figure(figsize=(8, 8)).add_subplot(projection=projection)
         else:
             ax = plt.figure(figsize=(8, 8)).add_subplot()
-    if ccrs is not None and hasattr(ax, "set_extent"):
-        ax.set_extent(extent, crs=ccrs.PlateCarree())
-    else:
-        ax.set_xlim(extent[:2])
-        ax.set_ylim(extent[2:])
 
-    ## Coastline of the grid, from the cells inside the extent (avoids seams elsewhere)
-    lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
-    near = (
-        (lat >= extent[2] - 1)
-        & (lat <= extent[3] + 1)
-        & (((lon - extent[0]) % 360) <= ((extent[1] - extent[0]) % 360 or 360) + 2)
-    )
+    if ccrs is not None and hasattr(ax, "projection"):
+        source = ccrs.PlateCarree()
+
+        def to_map(x, y):
+            out = ax.projection.transform_points(
+                source, np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+            )
+            return out[..., 0], out[..., 1]
+
+    else:
+
+        def to_map(x, y):  # longitudes within 180 degrees of the centre
+            return (np.asarray(x, dtype=float) - lon0 + 180) % 360 - 180 + lon0, y
+
+    px, py = to_map(plon, plat)
+    lx, ly = to_map(routing["landing_lon"].values, routing["landing_lat"].values)
+
+    ## Zoom to the points (and where they land), in map coordinates
+    xs = np.concatenate([px[inside], lx[inside & on]])
+    ys = np.concatenate([py[inside], ly[inside & on]])
+    margin = 0.05 * max(np.ptp(xs), np.ptp(ys), 1e-9)
+    box = (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin)
+    ax.set_xlim(box[:2])
+    ax.set_ylim(box[2:])
+
+    ## Coastline of the grid, from the cells inside the box
+    gx, gy = to_map(lon, lat)
+    near = (gx >= box[0]) & (gx <= box[1]) & (gy >= box[2]) & (gy <= box[3])
     rows, cols = np.flatnonzero(near.any(axis=1)), np.flatnonzero(near.any(axis=0))
     if rows.size and cols.size:
-        block = np.s_[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
+        block = np.s_[
+            max(rows[0] - 1, 0) : rows[-1] + 2, max(cols[0] - 1, 0) : cols[-1] + 2
+        ]
         ax.contour(
-            lon[block],
-            lat[block],
+            gx[block],
+            gy[block],
             (np.asarray(ocean_mask)[block] > 0).astype(float),
             levels=[0.5],
             colors="0.4",
             linewidths=0.6,
-            **geo,
         )
 
+    sel = inside & on
+    in_box = (px >= box[0]) & (px <= box[1]) & (py >= box[2]) & (py <= box[3])
     q = routing["discharge"].values if "discharge" in routing else np.ones(on.size)
-    size = 4 + 60 * np.sqrt(np.nan_to_num(q) / max(np.nanmax(q), 1e-30))
+    q = np.nan_to_num(np.asarray(q, dtype=float))
+    size = 4 + 60 * np.sqrt(q / max(q[inside].max(), 1e-30))
     ax.scatter(
-        routing["lon"][on],
-        routing["lat"][on],
-        s=size[on],
+        px[sel],
+        py[sel],
+        s=size[sel],
         facecolors="none",
         edgecolors="tab:blue",
         linewidths=0.8,
         label="original position",
         zorder=3,
-        **geo,
     )
-    for p in np.flatnonzero(on):
-        ax.plot(
-            [routing["lon"][p], routing["landing_lon"][p]],
-            [routing["lat"][p], routing["landing_lat"][p]],
-            color="tab:red",
-            lw=0.7,
-            zorder=4,
-            **geo,
-        )
+    segments = np.stack([np.stack([px, py], -1), np.stack([lx, ly], -1)], axis=1)
+    ax.add_collection(
+        LineCollection(segments[sel], colors="tab:red", linewidths=0.7, zorder=4)
+    )
     ax.scatter(
-        routing["landing_lon"][on],
-        routing["landing_lat"][on],
-        s=6,
-        color="tab:red",
-        label="ocean cell it lands on",
-        zorder=5,
-        **geo,
+        lx[sel], ly[sel], s=6, color="tab:red", label="ocean cell it lands on", zorder=5
     )
-    if (~on).any():
+    dropped = (inside | in_box) & ~on
+    if dropped.any():
         ax.scatter(
-            routing["lon"][~on],
-            routing["lat"][~on],
+            px[dropped],
+            py[dropped],
             s=20,
             marker="x",
             color="0.2",
             label="dropped",
             zorder=3,
-            **geo,
         )
     ax.legend(loc="lower left", fontsize=8)
     return ax
