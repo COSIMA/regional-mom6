@@ -108,6 +108,47 @@ def test_setup_bathymetry(
     bathymetry_file.unlink()
 
 
+def test_setup_bathymetry_passes_options_to_mom6_forge(tmp_path):
+    """Options setup_bathymetry does not name itself reach mom6_forge's set_from_dataset."""
+    expt = experiment(
+        longitude_extent=(-5, 5),
+        latitude_extent=[0, 10],
+        date_range=["2003-01-01 00:00:00", "2003-01-01 00:00:00"],
+        resolution=0.5,
+        number_vertical_layers=5,
+        layer_thickness_ratio=1,
+        depth=1000,
+        mom_run_dir=tmp_path / "rundir",
+        mom_input_dir=tmp_path / "inputdir",
+        fre_tools_dir="toolpath",
+        hgrid_type="even_spacing",
+    )
+    bathymetry_file = tmp_path / "bathymetry.nc"
+    xr.DataArray(
+        np.full((100, 100), -100.0),
+        dims=["lat", "lon"],
+        coords={"lat": np.linspace(-5, 15, 100), "lon": np.linspace(-10, 10, 100)},
+        name="elevation",
+    ).to_netcdf(bathymetry_file)
+
+    expt.setup_bathymetry(
+        bathymetry_path=str(bathymetry_file),
+        depth_method="stats",
+        mask_method="ocean_frac",
+        nx_sub=3,
+        ny_sub=2,
+        mask_hmin=1.0,
+    )
+
+    stats = expt.m6f_bathymetry.src.stats
+    assert (stats.attrs["nx_sub"], stats.attrs["ny_sub"], stats.attrs["mask_hmin"]) == (
+        3,
+        2,
+        1.0,
+    )
+    assert np.allclose(expt.m6f_bathymetry.depth.values, 100.0)
+
+
 longitude_extent = [-5, 3]
 latitude_extent = (0, 10)
 date_range = ["2003-01-01 00:00:00", "2003-01-01 00:00:00"]
