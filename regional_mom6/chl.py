@@ -54,7 +54,9 @@ def interpolate_and_fill_seawifs(
         grid.name = "UnknownGridName"
 
     rectangular = grid.is_rectangular()
-    ocn_mask = topo.tmask
+    # A NumPy array: fill_missing_data indexes the mask cell by cell, ~10 times slower on an
+    # xarray DataArray
+    ocn_mask = np.asarray(topo.tmask)
     ocn_nj, ocn_ni = ocn_mask.shape
     src_nc = xr.open_dataset(processed_seawifs_path)
     src_data = src_nc["chlor_a"]
