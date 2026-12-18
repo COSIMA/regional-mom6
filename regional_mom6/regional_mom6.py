@@ -914,7 +914,7 @@ class experiment:
 
     def setup_initial_condition(
         self,
-        raw_ic_path,
+        raw_ic_path: str | Path | xr.Dataset,
         varnames,
         arakawa_grid="A",
         vcoord_type="height",
@@ -925,7 +925,8 @@ class experiment:
         model grid, fixes up metadata, and saves back to the input directory.
 
         Arguments:
-            raw_ic_path (Union[str, Path]): Path to raw initial condition file to read in.
+            raw_ic_path (Union[str, Path, xarray.Dataset]): Path to raw initial condition file
+                to read in, or the raw initial condition as an ``xarray.Dataset``.
             varnames (Dict[str, str]): Mapping from MOM6 variable/coordinate names to the names
                 in the input dataset. For example, ``{'xq': 'lonq', 'yh': 'lath', 'salt': 'so', ...}``.
             arakawa_grid (Optional[str]): Arakawa grid staggering type of the initial condition.
@@ -941,11 +942,15 @@ class experiment:
             var_mapping=varnames, arakawa_grid=arakawa_grid
         )
 
-        if not Path(raw_ic_path).exists():
-            raise FileNotFoundError(
-                f"Initial condition file not found at {raw_ic_path}. Please ensure that the files are named in the format `ic_unprocessed.nc`."
-            )
-        ic_raw = xr.open_dataset(raw_ic_path)
+        if isinstance(raw_ic_path, xr.Dataset):
+            # Shallow copy: variables are replaced below, the caller's are not changed
+            ic_raw = raw_ic_path.copy(deep=False)
+        else:
+            if not Path(raw_ic_path).exists():
+                raise FileNotFoundError(
+                    f"Initial condition file not found at {raw_ic_path}. Please ensure that the files are named in the format `ic_unprocessed.nc`."
+                )
+            ic_raw = xr.open_dataset(raw_ic_path)
 
         # There is a case where MARBL tracers have multiple zdims, this is not supported for initial conditions:
         if type(reprocessed_var_map["depth_coord"]) == list:
@@ -1379,7 +1384,7 @@ class experiment:
 
     def setup_ocean_state_boundaries(
         self,
-        raw_boundaries_path,
+        raw_boundaries_path: str | Path | list[str | Path] | xr.Dataset,
         varnames,
         bgc_tracer_names: dict = None,
         arakawa_grid="A",
@@ -1389,11 +1394,15 @@ class experiment:
     ):
         """
         A wrapper for :func:`~setup_single_boundary`. Given a list of up to four cardinal directions,
-        it creates a boundary forcing file for each one. Ensure that the raw boundaries are all saved
-        in the same directory, and that they are named using the format ``east_unprocessed.nc``.
+        it creates a boundary forcing file for each one. The raw data is either one file per
+        boundary in a directory, named in the format ``east_unprocessed.nc``, or one source
+        for all boundaries.
 
         Arguments:
-            raw_boundaries_path (str): Path to the directory containing the raw boundary forcing files.
+            raw_boundaries_path (str, Path, list or xarray.Dataset): A directory containing
+                ``<orientation>_unprocessed.nc`` for each boundary; or the raw data for all
+                boundaries: a file, a glob pattern, a list of files (e.g. one per day), or
+                an ``xarray.Dataset``.
             varnames (Dict[str, str]): Mapping from MOM6 variable/coordinate names to the name in the
                 input dataset.
             bgc_tracer_names (Dict[str, str]): Specify the BGC tracer names to the name in the
@@ -1442,9 +1451,17 @@ class experiment:
             all_varnames[key] = {**physical_varnames[key], **bgc_tracer_names}
 
         # Now iterate through our four boundaries
+        one_source = not (
+            isinstance(raw_boundaries_path, (str, Path))
+            and Path(raw_boundaries_path).is_dir()
+        )
         for orientation in self.boundaries:
             self.setup_single_boundary(
-                Path(raw_boundaries_path / (orientation + "_unprocessed.nc")),
+                (
+                    raw_boundaries_path
+                    if one_source
+                    else Path(raw_boundaries_path) / f"{orientation}_unprocessed.nc"
+                ),
                 all_varnames,
                 orientation,  # The cardinal direction of the boundary
                 self.find_MOM6_rectangular_orientation(
@@ -1495,7 +1512,7 @@ class experiment:
 
     def setup_single_boundary(
         self,
-        path_to_bc,
+        path_to_bc: str | Path | list[str | Path] | xr.Dataset,
         varnames,
         orientation,
         segment_number,
@@ -1508,10 +1525,10 @@ class experiment:
         Set up a boundary forcing file for a given ``orientation``.
 
         Arguments:
-            path_to_bc (str): Path to boundary forcing file. Ideally this should be a pre cut-out
-                netCDF file containing only the boundary region and 3 extra boundary points on either
-                side. Users can also provide a large dataset containing their entire domain but this
-                will be slower.
+            path_to_bc (str, Path, list or xarray.Dataset): The raw boundary data: a file, a glob
+                pattern, a list of files, or an ``xarray.Dataset``. Ideally cut out to the boundary
+                region and 3 extra boundary points on either side. Users can also provide a large
+                dataset containing their entire domain but this will be slower.
             varnames (Dict[str, str]): Mapping from MOM6 variable/coordinate names to the name in the
                 input dataset.
             orientation (str): Orientation of boundary forcing file, i.e., ``'east'``, ``'west'``,
@@ -1534,7 +1551,10 @@ class experiment:
         print(
             "Processing {} boundary velocity & tracers...".format(orientation), end=""
         )
-        if not Path(path_to_bc).exists():
+        single_file = isinstance(path_to_bc, (str, Path)) and not any(
+            c in str(path_to_bc) for c in "*?["
+        )
+        if single_file and not Path(path_to_bc).exists():
             raise FileNotFoundError(
                 f"Boundary file not found at {path_to_bc}. Please ensure that the files are named in the format `east_unprocessed.nc`."
             )
