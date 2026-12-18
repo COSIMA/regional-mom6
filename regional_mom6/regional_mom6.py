@@ -229,6 +229,61 @@ def add_version_to_ds(ds):
     return ds
 
 
+ARCO_ERA5_STORE = "gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
+## ERA5 short names (as used in the file layout of ``setup_era5``) and their ARCO-ERA5 names
+ARCO_ERA5_NAMES = {
+    "2t": "2m_temperature",
+    "10u": "10m_u_component_of_wind",
+    "10v": "10m_v_component_of_wind",
+    "sp": "surface_pressure",
+    "2d": "2m_dewpoint_temperature",
+    "msdwswrf": "mean_surface_downward_short_wave_radiation_flux",
+    "msdwlwrf": "mean_surface_downward_long_wave_radiation_flux",
+    "lsrr": "large_scale_rain_rate",
+    "crr": "convective_rain_rate",
+    "lssfr": "large_scale_snowfall_rate_water_equivalent",
+    "csfr": "convective_snowfall_rate_water_equivalent",
+}
+
+
+def open_era5_files(era5_path: str | Path, fname: str, date_range) -> xr.Dataset:
+    """Open one ERA5 field for all years of ``date_range`` from
+    ``era5_path/<fname>/<year>/<fname>*.nc``."""
+    years = range(date_range[0].year, date_range[1].year + 1)
+    all_files = []
+    for year in years:
+        all_files.extend(Path(f"{era5_path}/{fname}/{year}/").glob(f"{fname}*.nc"))
+
+    return xr.open_mfdataset(
+        all_files,
+        decode_times=False,
+        chunks={"longitude": 100, "latitude": 100},
+    )
+
+
+def open_arco_era5(date_range, store: str = ARCO_ERA5_STORE) -> xr.Dataset:
+    """Open the fields ``setup_era5`` needs from ARCO-ERA5 (hourly, 0.25 degrees, on
+    Google Cloud) for the hours in ``date_range``, without reading any data yet."""
+    storage_options = None
+    if str(store).startswith("gs://"):
+        try:
+            import gcsfs  # noqa: F401
+        except ImportError as e:
+            raise ImportError(
+                "Streaming ERA5 from ARCO-ERA5 needs gcsfs and zarr: pip install gcsfs zarr"
+            ) from e
+        storage_options = {"token": "anon"}
+
+    ds = xr.open_zarr(
+        store, storage_options=storage_options, consolidated=True, chunks=None
+    )
+    return (
+        ds[list(ARCO_ERA5_NAMES.values())]
+        .sel(time=slice(date_range[0], date_range[1]))
+        .chunk({"time": 24})
+    )
+
+
 class experiment:
     """The main class for setting up a regional experiment.
 
@@ -2237,17 +2292,29 @@ class experiment:
 
         return
 
-    def setup_era5(self, era5_path):
+    def setup_era5(self, era5_path: str | Path | None = None, source: str = "files"):
         """
-        Setup the ERA5 forcing files for the experiment. This assumes that
-        all of the ERA5 data in the prescribed date range are downloaded.
+        Setup the ERA5 forcing files for the experiment.
         We need the following fields: "2t", "10u", "10v", "sp", "2d", "msdwswrf",
-        "msdwlwrf", "lsrr", and "crr".
+        "msdwlwrf", "lsrr", "crr", "lssfr" and "csfr".
+
+        With ``source="files"`` (default) this assumes that all of the ERA5 data in the
+        prescribed date range are downloaded. With ``source="arco"`` the data are streamed
+        from the public ARCO-ERA5 store on Google Cloud (no account needed; requires
+        ``gcsfs``), and only the hours in ``date_range`` are read.
 
         Arguments:
             era5_path (str): Path to the ERA5 forcing files. Specifically, the single-level
-                reanalysis product. For example, ``'SOMEPATH/era5/single-levels/reanalysis'``
+                reanalysis product. For example, ``'SOMEPATH/era5/single-levels/reanalysis'``.
+                Not used with ``source="arco"``.
+            source (str): ``"files"`` or ``"arco"``.
         """
+
+        if source not in ("files", "arco"):
+            raise ValueError(f"source must be 'files' or 'arco', not {source!r}")
+        if source == "files" and era5_path is None:
+            raise ValueError("era5_path is needed with source='files'")
+        arco = open_arco_era5(self.date_range) if source == "arco" else None
 
         ## Firstly just open all raw data
         rawdata = {}
@@ -2279,25 +2346,12 @@ class experiment:
                 "csfr",
             ],
         ):
-            ## Load data from all relevant years
-            years = [
-                i for i in range(self.date_range[0].year, self.date_range[1].year + 1)
-            ]
-            # construct a list of all paths for all years to use for open_mfdataset
-            #          paths_per_year = [Path(era5_path / fname / year) for year in years]
-            paths_per_year = [Path(f"{era5_path}/{fname}/{year}/") for year in years]
-            all_files = []
-            for path in paths_per_year:
-                # Use glob to find all files that match the pattern
-                files = list(path.glob(f"{fname}*.nc"))
-                # Add the files to the all_files list
-                all_files.extend(files)
-
-            ds = xr.open_mfdataset(
-                all_files,
-                decode_times=False,
-                chunks={"longitude": 100, "latitude": 100},
-            )
+            if arco is not None:
+                ds = arco[[ARCO_ERA5_NAMES[fname]]].rename(
+                    {ARCO_ERA5_NAMES[fname]: vname}
+                )
+            else:
+                ds = open_era5_files(era5_path, fname, self.date_range)
 
             ## Cut out this variable to our domain size
             rawdata[fname] = longitude_slicer(
