@@ -156,8 +156,8 @@ def test_setup_chl(simple_experiment, small_seawifs_path):
 
 
 def test_interpolate_and_fill_seawifs_curvilinear_grid(tmp_path, small_seawifs_path):
-    """A curvilinear grid around the North Pole: index axes, 2-D geolon/geolat, and the
-    values of the source field."""
+    """A curvilinear grid around the North Pole: index axes nx and ny, 2-D geolon/geolat,
+    and the values of the source field."""
     from mom6_forge.grid import Grid
 
     grid = Grid.from_projection(
@@ -179,8 +179,9 @@ def test_interpolate_and_fill_seawifs_curvilinear_grid(tmp_path, small_seawifs_p
 
     chl_a = chl_ds["CHL_A"]
     assert chl_a.shape == (12, grid.ny, grid.nx)
-    np.testing.assert_array_equal(chl_ds.LON, np.arange(grid.nx))
-    np.testing.assert_array_equal(chl_ds.LAT, np.arange(grid.ny))
+    assert chl_a.dims == ("TIME", "ny", "nx")  # not LON/LAT: they are not degrees
+    np.testing.assert_array_equal(chl_ds.nx, np.arange(grid.nx))
+    np.testing.assert_array_equal(chl_ds.ny, np.arange(grid.ny))
     np.testing.assert_array_equal(chl_ds.geolon, grid.tlon)
     np.testing.assert_array_equal(chl_ds.geolat, grid.tlat)
 
@@ -196,7 +197,7 @@ def test_interpolate_and_fill_seawifs_curvilinear_grid(tmp_path, small_seawifs_p
     np.testing.assert_allclose(chl_a.values, expected, atol=0.01)
 
     written = xr.open_dataset(tmp_path / "chl.nc")
-    assert written.LON.attrs["axis"] == "X" and written.LAT.attrs["axis"] == "Y"
+    assert written.nx.attrs["axis"] == "X" and written.ny.attrs["axis"] == "Y"
     assert set(written.CHL_A.encoding["coordinates"].split()) == {"geolon", "geolat"}
 
 

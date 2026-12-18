@@ -30,9 +30,10 @@ def interpolate_and_fill_seawifs(
     grid : Grid
         Model grid object containing tracer longitude and latitude arrays (`grid.tlon`, `grid.tlat`)
         and other grid arrays (`grid.qlon`, `grid.qlat`, `grid.nx`, `grid.ny`). Rectangular or
-        curvilinear: for a curvilinear grid, the output's LON and LAT axes are grid indices
-        (MOM6 reads the field on its own grid, so only their sizes matter) and the geographic
-        coordinates are the 2-D coordinates geolon and geolat.
+        curvilinear. On a rectangular grid the output's axes are LON and LAT (degrees). On a
+        curvilinear grid they are the grid indices nx and ny, and the cell centres are the 2-D
+        coordinates geolon and geolat; MOM6 reads the field on its own grid, so it needs only
+        the sizes of the axes.
     topo : Topo
         Topography object containing the ocean mask (`topo.tmask`).
     processed_seawifs_path : Path or str
@@ -84,15 +85,15 @@ def interpolate_and_fill_seawifs(
     # Generate empty dataset to fill for chlorophyll
     fill_value = np.float32(-1.0e34)
     if rectangular:
-        lon = grid.tlon[int(grid.ny / 2), :].values
-        lat = grid.tlat[:, int(grid.nx / 2)].values
-    else:
-        lon = np.arange(grid.nx, dtype=np.float64)
-        lat = np.arange(grid.ny, dtype=np.float64)
+        x_axis = grid.tlon[int(grid.ny / 2), :].values
+        y_axis = grid.tlat[:, int(grid.nx / 2)].values
+    else:  # grid indices
+        x_axis = np.arange(grid.nx, dtype=np.float64)
+        y_axis = np.arange(grid.ny, dtype=np.float64)
     chla = gen_chl_empty_dataset(
         output_path,
-        lon,
-        lat,
+        x_axis,
+        y_axis,
         fill_value,
         calendar=calendar,
     )
@@ -151,16 +152,17 @@ def interpolate_and_fill_seawifs(
         chla["LON"] = grid.tlon[0, :]
         chla["LAT"] = grid.tlat[:, 0]
     else:
-        chla["LON"].attrs = {"long_name": "i index of the model grid", "axis": "X"}
-        chla["LAT"].attrs = {"long_name": "j index of the model grid", "axis": "Y"}
+        chla = chla.rename({"LON": "nx", "LAT": "ny"})
+        chla["nx"].attrs = {"long_name": "i index of the model grid", "axis": "X"}
+        chla["ny"].attrs = {"long_name": "j index of the model grid", "axis": "Y"}
         chla = chla.assign_coords(
             geolon=(
-                ("LAT", "LON"),
+                ("ny", "nx"),
                 grid.tlon.values,
                 {"long_name": "Longitude of cell centres", "units": "degrees_east"},
             ),
             geolat=(
-                ("LAT", "LON"),
+                ("ny", "nx"),
                 grid.tlat.values,
                 {"long_name": "Latitude of cell centres", "units": "degrees_north"},
             ),
