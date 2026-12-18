@@ -23,9 +23,11 @@ Steps:
 
 import xesmf as xe
 import xarray as xr
+from collections.abc import Iterable
 from pathlib import Path
 import dask.array as da
 import numpy as np
+from numpy.typing import ArrayLike
 import netCDF4
 import logging
 from os.path import isfile
@@ -169,6 +171,64 @@ def create_regridder(
     )
 
     return regridder
+
+
+def subset_around_points(
+    ds: xr.Dataset,
+    lon_dims: Iterable[str],
+    lat_dims: Iterable[str],
+    lon: ArrayLike,
+    lat: ArrayLike,
+    margin: float,
+) -> xr.Dataset:
+    """
+    Keep only the source points within ``margin`` degrees of the range of ``lon``/``lat``.
+
+    Selects by index along each 1-D longitude and latitude dimension, so large
+    sources are not read in full. Longitudes are compared in -180..180 or in
+    0..360, whichever gives the narrower range, so a set of points across the
+    dateline gives one contiguous box; the selected longitudes are returned in
+    that frame, in increasing order. Dimensions that are not 1-D coordinates
+    are left alone.
+
+    Arguments:
+        ds (xr.Dataset): The source dataset.
+        lon_dims, lat_dims (Iterable[str]): Longitude and latitude dimension names.
+        lon, lat (array-like): Coordinates of the target points (degrees).
+        margin (float): Extra range around the points (degrees); it must cover the
+            source cells the interpolation needs, e.g. a few source grid steps.
+
+    Returns:
+        xr.Dataset: The subset of ``ds``.
+    """
+    lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
+    lon180 = (lon + 180) % 360 - 180
+    lon360 = lon % 360
+    use360 = np.ptp(lon360) < np.ptp(lon180)
+    points = lon360 if use360 else lon180
+    for name in dict.fromkeys(lon_dims):
+        if name not in ds.dims or name not in ds.coords or ds[name].ndim != 1:
+            continue
+        source = ds[name].values
+        framed = source % 360 if use360 else (source + 180) % 360 - 180
+        idx = np.where(
+            (framed >= points.min() - margin) & (framed <= points.max() + margin)
+        )[0]
+        if idx.size < 2:
+            raise ValueError(f"The source's {name} does not cover the target points")
+        idx = idx[np.argsort(framed[idx], kind="stable")]
+        ds = ds.isel({name: idx}).assign_coords({name: framed[idx]})
+    for name in dict.fromkeys(lat_dims):
+        if name not in ds.dims or name not in ds.coords or ds[name].ndim != 1:
+            continue
+        source = ds[name].values
+        idx = np.where((source >= lat.min() - margin) & (source <= lat.max() + margin))[
+            0
+        ]
+        if idx.size < 2:
+            raise ValueError(f"The source's {name} does not cover the target points")
+        ds = ds.isel({name: idx})
+    return ds
 
 
 def fill_missing_data(ds: xr.Dataset, dim: str = "all"):
