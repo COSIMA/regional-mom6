@@ -1377,6 +1377,145 @@ class experiment:
         )
         return
 
+    def setup_sea_ice_initial_condition(
+        self,
+        raw_ic: str | Path | xr.Dataset,
+        varnames: dict[str, str],
+        source_ocean_mask: str | xr.DataArray | None = None,
+        rho_ice: float = 905.0,
+        rho_snow: float = 330.0,
+        regridding_method: str | None = None,
+    ) -> Path:
+        """
+        Regrid a sea-ice state onto the model's tracer points and write it, as SIS2 reads it,
+        to ``init_seaice.nc`` in the input directory.
+
+        SIS2 reads the ice and snow as mass per unit area of the ice-covered part (kg/m2),
+        not as thickness. The file holds the concentration ``conc_ice`` and the masses
+        ``mH_ice`` (and ``mH_snow``), SIS2's default variable names, so ``SIS_input`` needs::
+
+            CONCENTRATION_INIT_CONFIG = "file"
+            ICE_CONCENTRATION_FILE = "init_seaice.nc"
+            ICE_THICKNESS_INIT_CONFIG = "file"
+            ICE_THICKNESS_FILE = "init_seaice.nc"
+            SNOW_THICKNESS_INIT_CONFIG = "file"   ! only with snow
+            SNOW_THICKNESS_FILE = "init_seaice.nc"   ! only with snow
+
+        SIS2 puts the ice in its thinnest category and redistributes it by thickness itself.
+
+        Arguments:
+            raw_ic (Union[str, Path, xr.Dataset]): The source, as a file or a dataset. Only
+                its first time is used.
+            varnames (Dict[str, str]): Names in the source: ``"xh"`` and ``"yh"`` for the
+                longitude and latitude (1-D or 2-D), ``"concentration"`` (fraction, or
+                percent if its units say so), ``"thickness"`` (of the ice-covered part, in
+                m or with units Pint can convert), optionally ``"snow_thickness"`` (likewise)
+                and ``"time"``.
+            source_ocean_mask (Optional[Union[str, xr.DataArray]]): Where the source is
+                ocean (True or 1), on its grid, or the name of a variable of ``raw_ic`` that
+                is NaN on land, such as sea surface height. Many products leave the sea-ice
+                fields empty over ice-free ocean as well as over land. With this mask the
+                empty ocean points are set to no ice, and the land points are filled from
+                their neighbours, so that ice is not diluted near the coast. Without it all
+                empty points count as no ice.
+            rho_ice (float): Ice density (kg/m3), SIS2's ``RHO_ICE``; default 905.
+            rho_snow (float): Snow density (kg/m3), SIS2's ``RHO_SNOW``; default 330.
+            regridding_method (Optional[str]): Defaults to ``self.regridding_method``.
+
+        Returns:
+            The path of the file written.
+        """
+        if regridding_method is None:
+            regridding_method = self.regridding_method
+        for key in ("xh", "yh", "concentration", "thickness"):
+            if key not in varnames:
+                raise ValueError(f"varnames needs the key {key!r}")
+        ds = raw_ic if isinstance(raw_ic, xr.Dataset) else xr.open_dataset(raw_ic)
+
+        fields = {"concentration": "conc", "thickness": "thick"}
+        if "snow_thickness" in varnames:
+            fields["snow_thickness"] = "snow"
+        src = xr.Dataset({new: ds[varnames[key]] for key, new in fields.items()})
+        time = varnames.get("time", "time")
+        if time in src.dims:
+            src = src.isel({time: 0})
+        src = src.drop_vars(time, errors="ignore")
+
+        if src["conc"].attrs.get("units") in ("%", "percent"):
+            src["conc"] = src["conc"] / 100
+        for name in ("thick", "snow"):
+            if name in src:
+                src[name] = try_pint_convert(src[name], "m", name)
+
+        if source_ocean_mask is not None:
+            if isinstance(source_ocean_mask, str):
+                ocean = ds[source_ocean_mask]
+                if time in ocean.dims:
+                    ocean = ocean.isel({time: 0})
+                ocean = ocean.drop_vars(time, errors="ignore").notnull()
+            else:
+                ocean = source_ocean_mask.astype(bool)
+            src = src.where(~(ocean & src.isnull()), 0.0)
+            ## Fill the land, as setup_initial_condition does for the tracers
+            x, y = src["conc"].dims[-1], src["conc"].dims[-2]
+            src = src.ffill(x).bfill(x).ffill(y).bfill(y)
+        src = src.fillna(0.0)
+
+        src = src.rename({varnames["xh"]: "lon", varnames["yh"]: "lat"})
+        hgrid = self.hgrid
+        hgrid["lon"] = hgrid["x"]
+        hgrid["lat"] = hgrid["y"]
+        tgrid = (
+            rgd.get_hgrid_arakawa_c_points(hgrid, "t")
+            .rename({"tlon": "lon", "tlat": "lat", "nxp": "nx", "nyp": "ny"})
+            .set_coords(["lat", "lon"])
+        )
+        ## A source all around the globe needs a periodic regridder, or the model points
+        ## between its last and first longitude get no values
+        periodic = False
+        if src["lon"].ndim == 1 and src.sizes[src["lon"].dims[0]] > 1:
+            lon = src["lon"].values
+            periodic = bool(np.ptp(lon) + np.abs(np.diff(lon)).mean() >= 359.9)
+        regridder = rgd.create_regridder(
+            src, tgrid, locstream_out=False, method=regridding_method, periodic=periodic
+        )
+        out = regridder(src).transpose("ny", "nx")
+
+        self.bathymetry  # ensures `m6f_bathymetry` is populated (from disk if needed)
+        ocean_out = xr.DataArray(
+            np.asarray(self.m6f_bathymetry.tmask) > 0, dims=("ny", "nx")
+        )
+        conc = out["conc"].clip(0, 1).where(ocean_out, 0.0)
+        ice = conc > 0
+        seaice = xr.Dataset(
+            {
+                "conc_ice": conc,
+                "mH_ice": (out["thick"].clip(min=0) * rho_ice).where(ice, 0.0),
+            }
+        )
+        seaice["conc_ice"].attrs = {"long_name": "sea ice concentration", "units": "1"}
+        seaice["mH_ice"].attrs = {
+            "long_name": "sea ice mass per unit area of the ice-covered part",
+            "units": "kg m-2",
+        }
+        if "snow" in out:
+            seaice["mH_snow"] = (out["snow"].clip(min=0) * rho_snow).where(ice, 0.0)
+            seaice["mH_snow"].attrs = {
+                "long_name": "snow mass per unit area of the ice-covered part",
+                "units": "kg m-2",
+            }
+        seaice = seaice.drop_vars(["lon", "lat"], errors="ignore").assign_coords(
+            lon=(("ny", "nx"), tgrid["lon"].values),
+            lat=(("ny", "nx"), tgrid["lat"].values),
+        )
+        path = self.mom_input_dir / "init_seaice.nc"
+        add_version_to_ds(seaice).to_netcdf(
+            path,
+            mode="w",
+            encoding={var: {"_FillValue": None} for var in seaice.data_vars},
+        )
+        return path
+
     def setup_ocean_state_boundaries(
         self,
         raw_boundaries_path,
