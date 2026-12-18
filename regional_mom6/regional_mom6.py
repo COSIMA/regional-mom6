@@ -1635,6 +1635,128 @@ class experiment:
             )
             print("Done")
 
+    def setup_tidal_mixing(
+        self,
+        tpxo_velocity_filepath: str | Path,
+        tidal_constituents: list[str] | None = None,
+        roughness: xr.DataArray | np.ndarray | None = None,
+        output_path: str | Path | None = None,
+    ) -> Path:
+        """
+        Write the inputs of MOM6's internal-tide mixing (``INT_TIDE_DISSIPATION``): the
+        barotropic tidal velocity amplitude ``tideamp`` (m/s) and the sub-grid topographic
+        roughness ``h2`` (m2), on the model's tracer points. ``tideamp`` is also the
+        background velocity for bottom drag with ``BBL_USE_TIDAL_BG``.
+
+        ``tideamp`` is the square root of the sum of the squared TPXO velocity amplitudes of
+        the constituents, in both directions. ``h2`` is by default the variance of the
+        source depths within each cell, from the cell statistics of
+        ``setup_bathymetry(depth_method="stats")`` (``D2_mean - D_mean**2``): it depends on
+        the grid spacing and on the resolution of the source. Other choices, such as the
+        variance over the scale of the first-mode internal tide, can be passed as
+        ``roughness``.
+
+        The ``MOM_input`` lines for the file are::
+
+            INT_TIDE_DISSIPATION = True
+            TIDEAMP_FILE = "tidal_amplitude.nc"
+            H2_FILE = "tidal_amplitude.nc"
+
+        Arguments:
+            tpxo_velocity_filepath: The TPXO velocity file (``u_<version>.nc``), as for
+                ``setup_boundary_tides``.
+            tidal_constituents: Constituents to include. Default: the eight largest, M2, S2,
+                N2, K2, K1, O1, P1 and Q1.
+            roughness: ``h2`` (m2) on the tracer points, to use instead of the cell variance.
+            output_path: Default ``tidal_amplitude.nc`` in the input directory.
+
+        Returns:
+            The path of the file written. Both fields are 0 on land.
+        """
+        if tidal_constituents is None:
+            tidal_constituents = ["M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1"]
+        self.bathymetry  # ensures `m6f_bathymetry` is populated (from disk if needed)
+        ocean = np.asarray(self.m6f_bathymetry.tmask) > 0
+
+        if roughness is None:
+            stats = getattr(self.m6f_bathymetry, "stats", None)
+            if stats is None:
+                raise ValueError(
+                    "No cell statistics for h2: run setup_bathymetry with "
+                    "depth_method='stats' first (in the same session), or pass roughness."
+                )
+            h2 = np.asarray(stats["D2_mean"] - stats["D_mean"] ** 2, dtype=float)
+        else:
+            h2 = np.asarray(roughness, dtype=float)
+        if h2.shape != ocean.shape:
+            raise ValueError(f"h2 has shape {h2.shape}, the grid {ocean.shape}")
+        h2 = np.where(ocean, np.clip(np.nan_to_num(h2), 0, None), 0.0)
+
+        hgrid = self.hgrid
+        tlon = hgrid["x"].values[1::2, 1::2]
+        tlat = hgrid["y"].values[1::2, 1::2]
+        target = xr.Dataset({"lon": (("ny", "nx"), tlon), "lat": (("ny", "nx"), tlat)})
+        tpxo = xr.open_dataset(tpxo_velocity_filepath).isel(
+            nc=convert_to_tpxo_tidal_constituents(tidal_constituents)
+        )
+        sum_of_squares = np.zeros(tlon.shape)
+        for amplitude, node in (("ua", "u"), ("va", "v")):
+            ## TPXO's arrays are (nc, nx, ny) on a regular grid, in cm/s and 0 on land
+            sq = ((tpxo[amplitude] * 0.01) ** 2).sum("nc").transpose("ny", "nx")
+            source = xr.Dataset(
+                {
+                    "sq": (("lat", "lon"), sq.values),
+                    "mask": (("lat", "lon"), (sq.values > 0).astype(np.int8)),
+                },
+                coords={
+                    "lon": tpxo[f"lon_{node}"].values[:, 0],
+                    "lat": tpxo[f"lat_{node}"].values[0, :],
+                },
+            )
+            ## Global, so periodic; model points next to the coast take the nearest
+            ## ocean node instead of being diluted by land
+            regridder = xe.Regridder(
+                source,
+                target,
+                "bilinear",
+                periodic=True,
+                extrap_method="nearest_s2d",
+            )
+            sum_of_squares += regridder(source["sq"]).values
+        tideamp = np.where(ocean, np.sqrt(sum_of_squares), 0.0)
+
+        ds = xr.Dataset(
+            {
+                "tideamp": (
+                    ("ny", "nx"),
+                    tideamp,
+                    {
+                        "units": "m s-1",
+                        "long_name": "barotropic tidal velocity amplitude",
+                        "constituents": " ".join(tidal_constituents),
+                    },
+                ),
+                "h2": (
+                    ("ny", "nx"),
+                    h2,
+                    {
+                        "units": "m2",
+                        "long_name": "squared sub-grid topographic roughness",
+                    },
+                ),
+            },
+            coords={"lon": (("ny", "nx"), tlon), "lat": (("ny", "nx"), tlat)},
+        )
+        path = Path(
+            output_path
+            if output_path is not None
+            else self.mom_input_dir / "tidal_amplitude.nc"
+        )
+        add_version_to_ds(ds).to_netcdf(
+            path, encoding={v: {"_FillValue": None} for v in ds.data_vars}
+        )
+        return path
+
     def setup_bathymetry(
         self,
         *,
