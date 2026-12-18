@@ -379,7 +379,8 @@ def plot_routing(
     ax=None,
 ):
     """Plot where each point goes: its position (circle, size by discharge), a line to the
-    ocean cell it lands on (dot), and dropped points (crosses), over the coastline of the grid.
+    ocean cell it lands on (dot), and dropped points (crosses), over the coastline and the
+    outline of the grid (so that points dropped outside the grid can be told apart).
 
     Everything is drawn in the map's own coordinates, so maps across the dateline or over a
     pole (for example all Arctic rivers) come out right.
@@ -480,6 +481,17 @@ def plot_routing(
             colors="0.4",
             linewidths=0.6,
         )
+
+    ## Outline of the grid: its outermost cell centres, all the way round
+    lon2, lat2 = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
+    edge_lon = np.concatenate(
+        [lon2[0, :], lon2[1:, -1], lon2[-1, -2::-1], lon2[-2::-1, 0]]
+    )
+    edge_lat = np.concatenate(
+        [lat2[0, :], lat2[1:, -1], lat2[-1, -2::-1], lat2[-2::-1, 0]]
+    )
+    ex, ey = to_map(edge_lon, edge_lat)
+    ax.plot(ex, ey, color="0.2", lw=1.0, ls="--", label="edge of the grid", zorder=2)
 
     sel = inside & on
     in_box = (px >= box[0]) & (px <= box[1]) & (py >= box[2]) & (py <= box[3])

@@ -208,6 +208,11 @@ def test_plot_routing_across_the_dateline(tmp_path):
         assert width < 200e3
     else:  # degrees of longitude
         assert width < 5
+    ## The grid's outline is drawn, closed, in map coordinates
+    outline = [l for l in ax.lines if l.get_label() == "edge of the grid"]
+    assert len(outline) == 1
+    x, y = outline[0].get_data()
+    assert (x[0], y[0]) == (x[-1], y[-1])
     for segment in ax.collections[-2].get_segments():
         assert np.abs(np.diff(segment[:, 0])) < width
 
