@@ -685,3 +685,57 @@ def test_setup_generic_writes_correct_obc_position_strings(tmp_path):
         assert value.startswith(
             expected_prefix[seg]
         ), f"{seg} position string {value!r} does not match legacy convention"
+
+
+def test_setup_ocean_state_boundaries_keeps_monthly_times(tmp_path):
+    """With time_units, monthly source data keeps its dates (#216). Without, the
+    records would be numbered as consecutive days."""
+    lon = np.linspace(-7, 7, 15)
+    lat = np.linspace(-2, 12, 15)
+    depth = np.linspace(0, 1000, 4)
+    days = np.array([15.5, 45.0, 74.5])  # mid-month, days since 1996-01-01
+    s4 = (days.size, depth.size, lat.size, lon.size)
+    ds = xr.Dataset(
+        {
+            "temp": (("time", "depth", "lat", "lon"), np.full(s4, 10.0)),
+            "salt": (("time", "depth", "lat", "lon"), np.full(s4, 35.0)),
+            "u": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+            "v": (("time", "depth", "lat", "lon"), np.zeros(s4)),
+            "eta": (("time", "lat", "lon"), np.zeros(s4[:1] + s4[2:])),
+        },
+        coords={"time": days, "depth": depth, "lat": lat, "lon": lon},
+    )
+    ds.time.attrs = {"units": "days since 1996-01-01"}
+    ds.to_netcdf(tmp_path / "east_unprocessed.nc")
+    expt = experiment(
+        longitude_extent=[-5, 5],
+        latitude_extent=[0, 10],
+        date_range=["1996-01-01 00:00:00", "1996-03-31 00:00:00"],
+        resolution=0.5,
+        number_vertical_layers=5,
+        layer_thickness_ratio=1,
+        depth=1000,
+        mom_run_dir=tmp_path / "rundir",
+        mom_input_dir=tmp_path / "inputdir",
+        fre_tools_dir="toolpath",
+        hgrid_type="even_spacing",
+        boundaries=["east"],
+    )
+    varnames = {
+        "xh": "lon",
+        "yh": "lat",
+        "time": "time",
+        "eta": "eta",
+        "zl": "depth",
+        "u": "u",
+        "v": "v",
+        "tracers": {"temp": "temp", "salt": "salt"},
+    }
+    expt.setup_ocean_state_boundaries(
+        tmp_path, varnames, time_units="days since 1996-01-01"
+    )
+    out = xr.open_dataset(
+        expt.mom_input_dir / "forcing_obc_segment_001.nc", decode_times=False
+    )
+    np.testing.assert_array_equal(out.time.values, days)
+    assert out.time.attrs["units"] == "days since 1996-01-01"
